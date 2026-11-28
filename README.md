@@ -6,6 +6,7 @@ A small, self-hosted photo and video gallery for a household or a group of frien
 
 ## Features
 
+- **Drives**: admins add folders that already hold photos and videos, such as a NAS share, USB disk or old backup, and choose which users can see each one. Picturd indexes them in place, without copying, and rescans on a schedule (manual, 15 minutes to weekly) to pick up new, changed and deleted files. Drive items are read-only, and favorites stay per person.
 - **Accounts with private libraries.** The first person to open Picturd creates the admin account. Admins add, remove and reset other accounts from **Manage users**. Each person only ever sees their own photos, videos and albums.
 - **Profiles**: display name, avatar color, password change, theme (system, light or dark) and thumbnail size, all saved to the account so they follow you between devices.
 - **Videos**: MP4, MOV, WebM, MKV, AVI, 3GP and MPEG. Picturd reads the recording date, duration, resolution and GPS (when present) with ffprobe, makes a poster thumbnail with ffmpeg, and plays videos in the viewer with seeking. Formats your browser can't play (for example some HEVC or AVI files) offer a download instead.
@@ -58,6 +59,7 @@ To back up, copy the `data` folder (stop the container first, or use `sqlite3 pi
 | `PICTURD_PORT` | `3000` | Port on the host |
 | `MAX_UPLOAD_MB` | `4096` | Largest single file accepted |
 | `TZ` | `UTC` | Timezone used for file dates when an item has no capture date |
+| `PICTURD_DRIVES_ROOT` | `/drives` | Drives must be mounted inside this folder (comma-separate several roots) |
 | `TRUST_PROXY` | empty | Set to `1` behind a reverse proxy so client IPs and secure cookies work |
 | `PICTURD_IMPORT_DIR` | `./import` | Folder mounted read-only at `/import` for bulk import |
 
@@ -119,8 +121,14 @@ All endpoints except `/api/auth/*` and `/healthz` need a signed-in session, and 
 | `GET` / `PATCH` | `/api/me` | `display_name`, `color`, `settings`, `current_password` + `new_password` |
 | `GET` / `POST` | `/api/users` | admin only |
 | `PATCH` / `DELETE` | `/api/users/:id` | admin only: `is_admin`, `password`, `display_name` |
+| `PUT` | `/api/users/:id/drives` | admin only: `{ source_ids }`, the drives this user can see |
+| `GET` / `POST` | `/api/drives` | admin only: `{ name, path, scan_interval_min, user_ids }` |
+| `PATCH` / `DELETE` | `/api/drives/:id` | admin only. DELETE removes the index and thumbnails, never the files |
+| `POST` | `/api/drives/:id/scan` | admin only: rescan now |
+| `GET` | `/api/drives/folders?path=` | admin only: folder picker inside `PICTURD_DRIVES_ROOT` |
+| `GET` | `/api/me/drives` | drives the signed-in user can see |
 | `POST` | `/api/photos` | multipart `files[]`, optional `albumId`, `lastModified[]` |
-| `GET` | `/api/photos` | `q`, `from`, `to`, `album`, `favorite=1`, `type=image\|video`, `limit`, `before` (cursor) |
+| `GET` | `/api/photos` | `q`, `from`, `to`, `album`, `favorite=1`, `type=image\|video`, `source=<drive id>\|uploads`, `limit`, `before` (cursor) |
 | `GET` / `PATCH` / `DELETE` | `/api/photos/:id` | PATCH accepts `favorite`, `taken_at` |
 | `POST` | `/api/photos/bulk` | `{ ids, action: delete \| favorite \| unfavorite }` |
 | `GET` | `/api/timeline` | item counts per month |

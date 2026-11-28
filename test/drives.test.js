@@ -1,0 +1,158 @@
+// Drives: folders indexed in place, visible only to the users given access.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFileSync } = require('child_process');
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'picturd-drives-'));
+const ROOT = path.join(tmp, 'drives');
+process.env.DATA_DIR = path.join(tmp, 'data');
+process.env.PICTURD_DRIVES_ROOT = ROOT;
+const sharp = require('sharp');
+const app = require('../src/server');
+
+let base;
+const server = app.listen(0);
+before(() => new Promise((r) => server.once('listening', () => { base = `http://127.0.0.1:${server.address().port}`; r(); })));
+after(() => { server.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
+
+function client() {
+  let cookie = '';
+  const call = async (method, url, body) => {
+    const opts = { method, headers: { cookie } };
+    if (body !== undefined) { opts.body = JSON.stringify(body); opts.headers['Content-Type'] = 'application/json'; }
+    const r = await fetch(base + url, opts);
+    const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
+    return { status: r.status, body: await r.json().catch(() => null), res: r };
+  };
+  return { call, get: async (u) => (await call('GET', u)).body, post: async (u, b) => (await call('POST', u, b)).body };
+}
+const jpeg = (file, date, color = '#48a') => {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  return sharp({ create: { width: 300, height: 200, channels: 3, background: color } }).jpeg()
+    .withExif({ IFD2: { DateTimeOriginal: date } }).toFile(file);
+};
+async function waitForScan(admin, id) {
+  for (let i = 0; i < 100; i++) {
+    const d = (await admin.get('/api/drives')).drives.find((x) => x.id === id);
+    if (!d.scan && d.last_scan_at) return d;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error('scan did not finish');
+}
+
+const admin = client(), sam = client(), kim = client();
+let family, samId, kimId;
+
+test('setup users and a drive folder', async () => {
+  await admin.call('POST', '/api/auth/setup', { username: 'zac', password: 'password123' });
+  samId = (await admin.post('/api/users', { username: 'sam', password: 'password123' })).id;
+  kimId = (await admin.post('/api/users', { username: 'kim', password: 'password123' })).id;
+  await sam.call('POST', '/api/auth/login', { username: 'sam', password: 'password123' });
+  await kim.call('POST', '/api/auth/login', { username: 'kim', password: 'password123' });
+  await jpeg(path.join(ROOT, 'family', '2019', 'beach.jpg'), '2019:08:01 10:00:00');
+  await jpeg(path.join(ROOT, 'family', '2020', 'snow.jpg'), '2020:01:05 09:00:00', '#eee');
+  await jpeg(path.join(ROOT, 'family', '.hidden', 'skip.jpg'), '2020:01:05 09:00:00');
+  fs.writeFileSync(path.join(ROOT, 'family', 'notes.txt'), 'not media');
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=160x120:rate=10:duration=2', '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-y', path.join(ROOT, 'family', 'clip.mp4')]);
+  fs.mkdirSync(path.join(ROOT, 'work'), { recursive: true });
+});
+
+test('only admins manage drives; paths must be inside the drives root', async () => {
+  assert.equal((await sam.call('GET', '/api/drives')).status, 403);
+  assert.equal((await sam.call('POST', '/api/drives', { path: path.join(ROOT, 'family') })).status, 403);
+  assert.equal((await admin.call('POST', '/api/drives', { path: tmp })).status, 400, 'outside the root');
+  assert.equal((await admin.call('POST', '/api/drives', { path: path.join(ROOT, 'family', '..', '..') })).status, 400, 'no escaping with ..');
+  const folders = await admin.get(`/api/drives/folders?path=${encodeURIComponent(ROOT)}`);
+  assert.deepEqual(folders.folders.map((f) => f.name), ['family', 'work']);
+});
+
+test('adding a drive scans it in place and only granted users see it', async () => {
+  const r = await admin.call('POST', '/api/drives', { name: 'Family', path: path.join(ROOT, 'family'), user_ids: [samId] });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  family = r.body.id;
+  const d = await waitForScan(admin, family);
+  assert.match(d.last_scan_status, /^ok: 3 items, 3 new/);
+  assert.equal(d.photos, 2); assert.equal(d.videos, 1);
+  assert.equal((await admin.call('POST', '/api/drives', { path: path.join(ROOT, 'family', '2019') })).status, 409, 'overlapping drive');
+  // Nothing was copied into the library.
+  assert.equal(fs.existsSync(path.join(process.env.DATA_DIR, 'originals', `s${family}`)), false);
+
+  const samSees = (await sam.get('/api/photos')).photos;
+  assert.deepEqual(samSees.map((p) => p.original_name).sort(), ['beach.jpg', 'clip.mp4', 'snow.jpg']);
+  assert.ok(samSees.every((p) => p.read_only && p.source_name === 'Family'));
+  assert.equal((await kim.get('/api/photos')).photos.length, 0, 'kim has no access');
+  assert.equal((await admin.get('/api/photos')).photos.length, 0, 'admins need access too');
+  const beach = samSees.find((p) => p.original_name === 'beach.jpg');
+  assert.equal(beach.rel_path, path.join('2019', 'beach.jpg'));
+  assert.equal((await kim.call('GET', `/api/photos/${beach.id}`)).status, 404);
+  assert.equal((await kim.call('GET', `/media/thumb/${beach.id}`)).status, 404);
+  const orig = await sam.call('GET', `/media/original/${beach.id}`);
+  assert.equal(orig.res.status, 200);
+  assert.equal((await sam.get('/api/me/drives')).drives[0].count, 3);
+  assert.equal((await sam.get(`/api/photos?source=${family}&q=2020`)).photos.length, 1);
+});
+
+test('drive items are read-only, but can be favorited (per user) and put in albums', async () => {
+  const { photos } = await sam.get('/api/photos');
+  const snow = photos.find((p) => p.original_name === 'snow.jpg');
+  assert.equal((await sam.call('DELETE', `/api/photos/${snow.id}`)).status, 403);
+  const bulk = await sam.post('/api/photos/bulk', { ids: [snow.id], action: 'delete' });
+  assert.equal(bulk.count, 0);
+  assert.ok(fs.existsSync(path.join(ROOT, 'family', '2020', 'snow.jpg')));
+  assert.equal((await sam.call('PATCH', `/api/photos/${snow.id}`, { taken_at: '2001-01-01T00:00' })).status, 403);
+  assert.equal((await sam.call('PATCH', `/api/photos/${snow.id}`, { favorite: true })).body.favorite, true);
+  const album = await sam.post('/api/albums', { name: 'Winter', photoIds: [snow.id] });
+  assert.equal(album.count, 1);
+  // Kim gets access later: sees the item, but not Sam's favorite.
+  await admin.call('PUT', `/api/users/${kimId}/drives`, { source_ids: [family] });
+  const kimSnow = (await kim.get('/api/photos')).photos.find((p) => p.id === snow.id);
+  assert.equal(kimSnow.favorite, false);
+  assert.equal((await kim.get('/api/photos?favorite=1')).photos.length, 0);
+  assert.equal((await sam.get('/api/photos?favorite=1')).photos.length, 1);
+  assert.deepEqual((await admin.get('/api/users')).users.find((u) => u.id === kimId).drive_ids, [family]);
+});
+
+test('rescan picks up new, changed and removed files and keeps favorites', async () => {
+  const before = (await sam.get('/api/photos')).photos;
+  const snow = before.find((p) => p.original_name === 'snow.jpg');
+  await jpeg(path.join(ROOT, 'family', '2021', 'new.jpg'), '2021:03:03 03:03:03');
+  fs.rmSync(path.join(ROOT, 'family', '2019', 'beach.jpg'));
+  await jpeg(path.join(ROOT, 'family', '2020', 'snow.jpg'), '2020:12:24 18:00:00', '#fff'); // edited in place
+  const t = new Date(Date.now() + 5000); fs.utimesSync(path.join(ROOT, 'family', '2020', 'snow.jpg'), t, t);
+  await admin.post(`/api/drives/${family}/scan`);
+  const d = await waitForScan(admin, family);
+  assert.match(d.last_scan_status, /1 new, 1 updated, 1 removed/);
+  const after = (await sam.get('/api/photos')).photos;
+  assert.deepEqual(after.map((p) => p.original_name).sort(), ['clip.mp4', 'new.jpg', 'snow.jpg']);
+  const snow2 = after.find((p) => p.original_name === 'snow.jpg');
+  assert.equal(snow2.id, snow.id);
+  assert.equal(snow2.taken_at, '2020-12-24T18:00:00');
+  assert.equal(snow2.favorite, true);
+});
+
+test('an empty or unmounted drive keeps its index', async () => {
+  const moved = path.join(tmp, 'family-away');
+  fs.renameSync(path.join(ROOT, 'family'), moved);
+  await admin.post(`/api/drives/${family}/scan`);
+  let d = await waitForScan(admin, family);
+  assert.match(d.last_scan_status, /not found/);
+  assert.equal(d.online, false);
+  assert.equal((await sam.get('/api/photos')).photos.length, 3);
+  fs.renameSync(moved, path.join(ROOT, 'family'));
+});
+
+test('disabling hides a drive; removing it deletes only the index', async () => {
+  await admin.call('PATCH', `/api/drives/${family}`, { enabled: false });
+  assert.equal((await sam.get('/api/photos')).photos.length, 0);
+  await admin.call('PATCH', `/api/drives/${family}`, { enabled: true, user_ids: [samId] });
+  assert.equal((await sam.get('/api/photos')).photos.length, 3);
+  assert.equal((await kim.get('/api/photos')).photos.length, 0, 'user list replaced');
+  assert.equal((await admin.call('DELETE', `/api/drives/${family}`)).status, 200);
+  assert.equal((await sam.get('/api/photos')).photos.length, 0);
+  assert.equal((await sam.get('/api/albums')).albums[0].count, 0);
+  assert.ok(fs.existsSync(path.join(ROOT, 'family', 'clip.mp4')), 'files on the drive are untouched');
+  assert.equal(fs.existsSync(path.join(process.env.DATA_DIR, 'thumbs', `s${family}`)), false);
+});

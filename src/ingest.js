@@ -119,11 +119,60 @@ async function writeDerivatives(input, storedName) {
 }
 
 const insertStmt = db.prepare(`
-  INSERT INTO photos (user_id, media_type, stored_name, original_name, mime, size, width, height, duration, video_codec,
+  INSERT INTO photos (user_id, source_id, rel_path, file_mtime, media_type, stored_name, original_name, mime, size, width, height, duration, video_codec,
     taken_at, taken_at_source, camera, lens, iso, aperture, exposure, focal_length, latitude, longitude, sha256)
-  VALUES (@user_id, @media_type, @stored_name, @original_name, @mime, @size, @width, @height, @duration, @video_codec,
+  VALUES (@user_id, @source_id, @rel_path, @file_mtime, @media_type, @stored_name, @original_name, @mime, @size, @width, @height, @duration, @video_codec,
     @taken_at, @taken_at_source, @camera, @lens, @iso, @aperture, @exposure, @focal_length, @latitude, @longitude, @sha256)
 `);
+
+/** Read capture date, dimensions and camera/video details from a file. */
+async function readMedia(srcPath, originalName, fileDate) {
+  const type = mediaType(originalName);
+  const ext = path.extname(originalName).toLowerCase();
+  const fileTime = toNaiveIso(fileDate);
+  if (type === 'image') {
+    const meta = await sharp(srcPath, { failOn: 'none' }).metadata();
+    const exif = await readExif(srcPath);
+    const rotated = meta.orientation && meta.orientation >= 5;
+    const exifDate = exif.DateTimeOriginal || exif.CreateDate;
+    const hasExifDate = exifDate instanceof Date && !isNaN(exifDate);
+    const camera = [exif.Make, exif.Model].filter(Boolean).join(' ').trim() || null;
+    return {
+      media_type: 'image',
+      mime: `image/${meta.format}`,
+      width: rotated ? meta.height : meta.width,
+      height: rotated ? meta.width : meta.height,
+      duration: null, video_codec: null,
+      taken_at: hasExifDate ? toNaiveIso(exifDate) : fileTime,
+      taken_at_source: hasExifDate ? 'exif' : 'file',
+      camera: exif.Make && exif.Model && exif.Model.startsWith(exif.Make) ? exif.Model : camera,
+      lens: exif.LensModel || null,
+      iso: exif.ISO || null,
+      aperture: exif.FNumber || null,
+      exposure: formatExposure(exif.ExposureTime),
+      focal_length: exif.FocalLength || null,
+      latitude: typeof exif.latitude === 'number' ? exif.latitude : null,
+      longitude: typeof exif.longitude === 'number' ? exif.longitude : null,
+    };
+  }
+  const v = await probeVideo(srcPath);
+  return {
+    media_type: 'video',
+    mime: VIDEO_MIME[ext] || 'video/mp4',
+    width: v.width, height: v.height,
+    duration: v.duration || null, video_codec: v.codec || null,
+    taken_at: v.takenAt || fileTime,
+    taken_at_source: v.takenAt ? 'metadata' : 'file',
+    camera: v.camera, lens: null, iso: null, aperture: null, exposure: null, focal_length: null,
+    latitude: v.latitude ?? null, longitude: v.longitude ?? null,
+  };
+}
+
+async function buildDerivatives(srcPath, row, storedName) {
+  if (row.media_type === 'image') return writeDerivatives(srcPath, storedName);
+  const at = row.duration > 2 ? Math.min(1, row.duration / 10) : 0;
+  return writeDerivatives(await videoFrame(srcPath, at).catch(() => videoFrame(srcPath, 0)), storedName);
+}
 
 /**
  * Import one photo or video into a user's library. The source is moved (move=true) or copied.
@@ -131,8 +180,7 @@ const insertStmt = db.prepare(`
  */
 async function ingestFile(srcPath, originalName, { userId, move = false, mtime } = {}) {
   if (!userId) throw new Error('userId required');
-  const type = mediaType(originalName);
-  if (!type) { if (move) fs.rmSync(srcPath, { force: true }); return { status: 'unsupported', name: originalName }; }
+  if (!mediaType(originalName)) { if (move) fs.rmSync(srcPath, { force: true }); return { status: 'unsupported', name: originalName }; }
   let storedName;
   try {
     const hash = await sha256File(srcPath);
@@ -141,65 +189,19 @@ async function ingestFile(srcPath, originalName, { userId, move = false, mtime }
       if (move) fs.rmSync(srcPath, { force: true });
       return { status: 'duplicate', photo: existing, name: originalName };
     }
-    const fileTime = toNaiveIso(mtime ? new Date(mtime) : fs.statSync(srcPath).mtime);
+    const row = await readMedia(srcPath, originalName, mtime ? new Date(mtime) : fs.statSync(srcPath).mtime);
     const ext = path.extname(originalName).toLowerCase();
-    let row;
-
-    if (type === 'image') {
-      const meta = await sharp(srcPath, { failOn: 'none' }).metadata();
-      const exif = await readExif(srcPath);
-      const rotated = meta.orientation && meta.orientation >= 5;
-      const exifDate = exif.DateTimeOriginal || exif.CreateDate;
-      const hasExifDate = exifDate instanceof Date && !isNaN(exifDate);
-      const camera = [exif.Make, exif.Model].filter(Boolean).join(' ').trim() || null;
-      row = {
-        media_type: 'image',
-        mime: `image/${meta.format}`,
-        width: rotated ? meta.height : meta.width,
-        height: rotated ? meta.width : meta.height,
-        duration: null, video_codec: null,
-        taken_at: hasExifDate ? toNaiveIso(exifDate) : fileTime,
-        taken_at_source: hasExifDate ? 'exif' : 'file',
-        camera: exif.Make && exif.Model && exif.Model.startsWith(exif.Make) ? exif.Model : camera,
-        lens: exif.LensModel || null,
-        iso: exif.ISO || null,
-        aperture: exif.FNumber || null,
-        exposure: formatExposure(exif.ExposureTime),
-        focal_length: exif.FocalLength || null,
-        latitude: typeof exif.latitude === 'number' ? exif.latitude : null,
-        longitude: typeof exif.longitude === 'number' ? exif.longitude : null,
-      };
-    } else {
-      const v = await probeVideo(srcPath);
-      row = {
-        media_type: 'video',
-        mime: VIDEO_MIME[ext] || 'video/mp4',
-        width: v.width, height: v.height,
-        duration: v.duration || null, video_codec: v.codec || null,
-        taken_at: v.takenAt || fileTime,
-        taken_at_source: v.takenAt ? 'metadata' : 'file',
-        camera: v.camera, lens: null, iso: null, aperture: null, exposure: null, focal_length: null,
-        latitude: v.latitude ?? null, longitude: v.longitude ?? null,
-      };
-    }
-
     storedName = `u${userId}/${row.taken_at.slice(0, 7)}/${hash.slice(0, 16)}${ext}`;
     const dest = path.join(DIRS.originals, storedName);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
-
-    if (type === 'image') await writeDerivatives(srcPath, storedName);
-    else {
-      const at = row.duration > 2 ? Math.min(1, row.duration / 10) : 0;
-      await writeDerivatives(await videoFrame(srcPath, at).catch(() => videoFrame(srcPath, 0)), storedName);
-    }
-
+    await buildDerivatives(srcPath, row, storedName);
     if (move) {
       try { fs.renameSync(srcPath, dest); } catch { fs.copyFileSync(srcPath, dest); fs.rmSync(srcPath, { force: true }); }
     } else fs.copyFileSync(srcPath, dest);
 
-    Object.assign(row, { user_id: userId, stored_name: storedName, original_name: originalName, size: fs.statSync(dest).size, sha256: hash });
+    Object.assign(row, { user_id: userId, source_id: null, rel_path: null, file_mtime: null, stored_name: storedName, original_name: originalName, size: fs.statSync(dest).size, sha256: hash });
     const info = insertStmt.run(row);
-    return { status: 'added', photo: { id: info.lastInsertRowid, favorite: 0, ...row }, name: originalName };
+    return { status: 'added', photo: { id: info.lastInsertRowid, ...row }, name: originalName };
   } catch (err) {
     if (move) fs.rmSync(srcPath, { force: true });
     if (storedName) removeFiles(storedName);
@@ -207,11 +209,39 @@ async function ingestFile(srcPath, originalName, { userId, move = false, mtime }
   }
 }
 
-function removeFiles(storedName) {
-  fs.rmSync(path.join(DIRS.originals, storedName), { force: true });
+/**
+ * Index a file that lives on a drive, without copying it. Only thumbnails and previews are written.
+ * stat is the fs.Stats of the file; relPath is relative to the drive root.
+ */
+async function indexDriveFile(sourceId, root, relPath, stat, existingId = null) {
+  const full = path.join(root, relPath);
+  const key = crypto.createHash('sha1').update(`${sourceId}:${relPath}`).digest('hex');
+  const storedName = `s${sourceId}/${key.slice(0, 2)}/${key.slice(2, 22)}${path.extname(relPath).toLowerCase()}`;
+  const row = await readMedia(full, path.basename(relPath), stat.mtime);
+  await buildDerivatives(full, row, storedName);
+  Object.assign(row, {
+    user_id: null, source_id: sourceId, rel_path: relPath, file_mtime: stat.mtimeMs,
+    stored_name: storedName, original_name: path.basename(relPath), size: stat.size,
+    sha256: crypto.createHash('sha256').update(`${sourceId}:${relPath}:${stat.size}:${stat.mtimeMs}`).digest('hex'),
+  });
+  if (existingId) {
+    // A file changed on disk: refresh the row in place so favorites and albums keep pointing at it.
+    const cols = Object.keys(row).filter((k) => k !== 'user_id' && k !== 'source_id' && k !== 'rel_path');
+    db.prepare(`UPDATE photos SET ${cols.map((c) => `${c} = @${c}`).join(', ')} WHERE id = @id`).run({ ...row, id: existingId });
+    return existingId;
+  }
+  return insertStmt.run(row).lastInsertRowid;
+}
+
+function removeDerivatives(storedName) {
   fs.rmSync(derivativePath('thumb', storedName), { force: true });
   fs.rmSync(derivativePath('preview', storedName), { force: true });
 }
-const removePhotoFiles = (photo) => removeFiles(photo.stored_name);
+function removeFiles(storedName) {
+  fs.rmSync(path.join(DIRS.originals, storedName), { force: true });
+  removeDerivatives(storedName);
+}
+// Drive items: never touch the original on the drive, only our thumbnails.
+const removePhotoFiles = (photo) => (photo.source_id ? removeDerivatives(photo.stored_name) : removeFiles(photo.stored_name));
 
-module.exports = { ingestFile, isSupported, mediaType, removePhotoFiles, derivativePath, IMAGE_EXT, VIDEO_EXT };
+module.exports = { ingestFile, indexDriveFile, isSupported, mediaType, removePhotoFiles, removeDerivatives, derivativePath, IMAGE_EXT, VIDEO_EXT };
