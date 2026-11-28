@@ -187,6 +187,11 @@ async function ingestFile(srcPath, originalName, { userId, move = false, mtime }
     const existing = db.prepare('SELECT * FROM photos WHERE user_id = ? AND sha256 = ?').get(userId, hash);
     if (existing) {
       if (move) fs.rmSync(srcPath, { force: true });
+      // Uploading something that's in the trash brings it back.
+      if (existing.deleted_at) {
+        db.prepare('UPDATE photos SET deleted_at = NULL WHERE id = ?').run(existing.id);
+        return { status: 'restored', photo: { ...existing, deleted_at: null }, name: originalName };
+      }
       return { status: 'duplicate', photo: existing, name: originalName };
     }
     const row = await readMedia(srcPath, originalName, mtime ? new Date(mtime) : fs.statSync(srcPath).mtime);

@@ -14,6 +14,14 @@ const ICON = {
   pin: '<svg viewBox="0 0 24 24"><path d="M12 21s-6-5.5-6-11a6 6 0 0 1 12 0c0 5.5-6 11-6 11z"/><circle cx="12" cy="10" r="2"/></svg>',
   folder: '<svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v10H3z"/></svg>',
   drive: '<svg viewBox="0 0 24 24"><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M5 13l2.5-8h9L19 13M7 16.5h.01M11 16.5h6"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg>',
+  gear: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg>',
+  server: '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.5h.01M8 16.5h.01"/></svg>',
+  restore: '<svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.6M4 4v4h4"/></svg>',
+  users: '<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 19c1-3.4 3.6-5 6.5-5s5.5 1.6 6.5 5M16 4.5a3.5 3.5 0 0 1 0 7M18 14c2 .6 3.2 2.2 3.7 5"/></svg>',
+  user: '<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>',
+  palette: '<svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.6-.8 1.6-1.6 0-1.2-1-1.4-1-2.4 0-.9.7-1.5 1.6-1.5H17a4 4 0 0 0 4-4c0-4.7-4-8.5-9-8.5z"/><path d="M7.5 11h.01M10 7.5h.01M14.5 7.5h.01"/></svg>',
+  lock: '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
   scan: '<svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4"/></svg>',
 };
 const COLORS = ['#1f7a78', '#c2453d', '#e07a2f', '#7a5cc2', '#2f6fd6', '#3f8f4a', '#b8407e', '#5d6b73'];
@@ -62,10 +70,15 @@ const state = {
   album: null, groupCursor: null, monthCounts: null,
 };
 
-function toast(msg) {
+function toast(msg, action) {
   const t = $('#toast'); t.textContent = msg; t.hidden = false;
+  if (action) {
+    const b = document.createElement('button'); b.className = 'toast-act'; b.textContent = action.label;
+    b.onclick = () => { t.hidden = true; action.run(); };
+    t.append(b);
+  }
   t.style.animation = 'none'; t.offsetHeight; t.style.animation = '';
-  clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), 2800);
+  clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), action ? 7000 : 2800);
 }
 
 // ---------- Auth ----------
@@ -122,6 +135,8 @@ function startApp(user) {
   applySettings();
   loadStats();
   loadDriveNav();
+  const start = user.settings?.startPage;
+  if (start && start !== 'timeline' && (!location.hash || location.hash === '#/')) { location.hash = `#/${start}`; return; }
   route();
 }
 async function loadDriveNav() {
@@ -138,6 +153,7 @@ function markNav() {
   const { path, query } = parseHash();
   const parts = path.split('/').filter(Boolean);
   const nav = parts[0] === 'album' ? 'albums' : parts[0] === 'drive' ? `drive-${parts[1]}` : parts[0] || 'timeline';
+  $$('#accountMenu [href]').forEach((a) => a.classList.toggle('active', a.getAttribute('href') === location.hash));
   $$('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === nav && !query.q));
 }
 
@@ -148,9 +164,21 @@ function renderAccount() {
   av.style.background = u.color;
   $('#whoName').textContent = u.display_name;
   $('#whoUser').textContent = '@' + u.username;
-  $('#usersLink').hidden = !u.is_admin;
-  $('#drivesLink').hidden = !u.is_admin;
+  for (const id of ['#usersLink', '#drivesLink', '#serverLink', '#adminLabel']) $(id).hidden = !u.is_admin;
+  const mav = $('#menuAvatar'); mav.textContent = av.textContent; mav.style.background = u.color;
+  $('#menuName').textContent = u.display_name;
+  $('#menuUser').textContent = '@' + u.username + (u.is_admin ? ' · admin' : '');
+  markTheme();
 }
+function markTheme() {
+  const t = state.user?.settings?.theme || 'system';
+  $$('[data-theme]').forEach((b) => b.classList.toggle('on', b.dataset.theme === t));
+}
+$('#menuTheme').addEventListener('click', (e) => {
+  e.stopPropagation();
+  const b = e.target.closest('[data-theme]'); if (!b) return;
+  saveSettings({ theme: b.dataset.theme }); markTheme();
+});
 const avatarHtml = (u, cls = '') => `<span class="avatar ${cls}" style="background:${esc(u.color)}">${esc((u.display_name || u.username).trim()[0] || '?')}</span>`;
 
 $('#accountBtn').onclick = (e) => { e.stopPropagation(); $('#accountMenu').hidden = !$('#accountMenu').hidden; };
@@ -209,13 +237,16 @@ async function route() {
   $('#dateFilterBtn').classList.toggle('on', !!(query.from || query.to));
   state.album = null;
   $('#selRemove').hidden = true;
+  setTrashMode(parts[0] === 'trash');
   hideScrubber();
 
   if (parts[0] === 'albums') return renderAlbums();
   if (parts[0] === 'album' && parts[1]) return renderAlbum(+parts[1]);
-  if (parts[0] === 'profile') return renderProfile();
-  if (parts[0] === 'users') return state.user.is_admin ? renderUsers() : (location.hash = '#/');
-  if (parts[0] === 'drives') return state.user.is_admin ? renderDrives() : (location.hash = '#/');
+  // Old links still work.
+  if (parts[0] === 'profile') return (location.hash = '#/settings/profile');
+  if (parts[0] === 'users' || parts[0] === 'drives') return (location.hash = `#/settings/${parts[0]}`);
+  if (parts[0] === 'settings') return renderSettings(parts[1] || 'profile');
+  if (parts[0] === 'trash') return renderTrash();
   if (parts[0] === 'drive' && parts[1]) {
     const d = (state.myDrives || []).find((x) => x.id === +parts[1]);
     return renderMediaView({ source: parts[1] }, { title: d?.name || 'Drive', sub: 'Drive · read-only', emptyTitle: 'Nothing here yet', emptyText: 'This drive has no photos or videos indexed yet. If it was just added, the first scan may still be running.' });
@@ -226,7 +257,7 @@ async function route() {
     const bits = [query.q && `"${query.q}"`, query.from && `from ${query.from}`, query.to && `to ${query.to}`].filter(Boolean).join(' ');
     return renderMediaView({ q: query.q || '', from: query.from || '', to: query.to || '' }, { title: 'Search results', sub: bits, emptyTitle: 'No matches', emptyText: 'Try a year (2023), a month (june 2024), a date (2024-06-15), "videos", or part of a filename.' });
   }
-  return renderMediaView({}, { timeline: true, emptyTitle: `Welcome, ${state.user.display_name}`, emptyText: 'Your library is empty. Drop photos or videos anywhere on this page, or use Upload. Picturd reads the capture date from each file and builds your timeline.', upload: true });
+  return renderMediaView(state.user.settings?.timelineDrives === false ? { source: 'uploads' } : {}, { timeline: true, emptyTitle: `Welcome, ${state.user.display_name}`, emptyText: 'Your library is empty. Drop photos or videos anywhere on this page, or use Upload. Picturd reads the capture date from each file and builds your timeline.', upload: true });
 }
 
 // ---------- Media grid views ----------
@@ -236,7 +267,7 @@ async function renderMediaView(params, opts = {}) {
   const head = opts.title || opts.head ? `<div class="page-head">${opts.head || `<h1>${esc(opts.title)}</h1>`}<div class="sub" id="subline">${esc(opts.sub || '')}</div></div>` : '';
   view.innerHTML = `${head}<div id="groups"><div class="skeleton">${'<i style="width:calc(var(--tile-h)*1.4)"></i><i style="width:calc(var(--tile-h)*.8)"></i><i style="width:var(--tile-h)"></i>'.repeat(3)}</div></div>
     <div class="loading" id="loadingMsg" hidden>Loading…</div><div class="sentinel" id="sentinel"></div>`;
-  const timeline = opts.timeline ? api('/api/timeline').catch(() => null) : null;
+  const timeline = opts.timeline ? api(`/api/timeline${params.source ? `?source=${params.source}` : ''}`).catch(() => null) : null;
   await loadMore(token);
   if (token !== state.route) return;
   $('.skeleton')?.remove();
@@ -420,13 +451,57 @@ $('#selRemove').onclick = async () => {
 };
 $('#selDelete').onclick = async () => {
   const ids = [...state.selected];
+  if (state.trashMode) {
+    if (!(await confirmModal(`Delete ${plural(ids.length, 'item')} forever?`, 'The original files and thumbnails are removed from the server. This cannot be undone.', 'Delete forever'))) return;
+    const r = await api('/api/photos/bulk', { method: 'POST', body: { ids, action: 'purge' } });
+    toast(`Deleted ${plural(r.count, 'item')} forever`);
+    return (route(), loadStats());
+  }
   const onDrive = ids.filter((id) => state.byId.get(id)?.read_only).length;
   if (onDrive === ids.length) return toast('Items on drives are read-only here. Manage those files on the drive itself.');
-  if (!(await confirmModal(`Delete ${plural(ids.length - onDrive, 'item')}?`, `The original files and thumbnails are removed from the server. This cannot be undone.${onDrive ? ` ${plural(onDrive, 'item')} on drives will be skipped, since drives are read-only.` : ''}`, 'Delete'))) return;
-  const r = await api('/api/photos/bulk', { method: 'POST', body: { ids, action: 'delete' } });
-  toast(`Deleted ${plural(r.count, 'item')}${r.skipped ? ` · ${r.skipped} on drives skipped` : ''}`);
-  route(); loadStats();
+  if (onDrive || state.user.settings?.confirmDelete) {
+    if (!(await confirmModal(`Move ${plural(ids.length - onDrive, 'item')} to the trash?`, `You can restore ${ids.length - onDrive === 1 ? 'it' : 'them'} from Trash for ${state.trashDays || 30} days.${onDrive ? ` ${plural(onDrive, 'item')} on drives will be skipped, since drives are read-only.` : ''}`, 'Move to trash'))) return;
+  }
+  await trashItems(ids.filter((id) => !state.byId.get(id)?.read_only));
 };
+$('#selRestore').onclick = async () => {
+  const ids = [...state.selected];
+  const r = await api('/api/photos/bulk', { method: 'POST', body: { ids, action: 'restore' } });
+  toast(`Restored ${plural(r.count, 'item')}`); route(); loadStats();
+};
+// Move to trash with an Undo button on the toast.
+async function trashItems(ids, after = () => { route(); }) {
+  const r = await api('/api/photos/bulk', { method: 'POST', body: { ids, action: 'delete' } });
+  state.trashDays = r.trash_days;
+  loadStats(); after();
+  toast(`Moved ${plural(r.count, 'item')} to the trash`, { label: 'Undo', run: async () => {
+    await api('/api/photos/bulk', { method: 'POST', body: { ids, action: 'restore' } });
+    toast(`Restored ${plural(ids.length, 'item')}`); loadStats(); route();
+  } });
+}
+function setTrashMode(on) {
+  state.trashMode = on;
+  document.body.classList.toggle('trash-mode', on);
+  $('#selFav').hidden = $('#selAlbum').hidden = on;
+  $('#selRestore').hidden = !on;
+  $('#selDelete').textContent = on ? 'Delete forever' : 'Delete';
+}
+async function renderTrash() {
+  const me = await api('/api/me').catch(() => null);
+  const days = state.trashDays || 30;
+  await renderMediaView({ trash: '1' }, {
+    head: `<h1>Trash</h1><div class="sub" id="subline"></div><div class="actions"><button class="btn danger-ghost" id="emptyTrash" ${me?.stats.trash ? '' : 'disabled'}>${ICON.trash}Empty trash</button></div>`,
+    emptyTitle: 'Trash is empty', emptyText: `Deleted photos and videos stay here for ${days} days, so you can restore them. After that they're removed for good.`,
+  });
+  const sub = $('#subline');
+  if (sub && me?.stats.trash) sub.textContent = `${plural(me.stats.trash, 'item')} · ${fmtSize(me.stats.trash_bytes)} · removed for good after ${days} days`;
+  const btn = $('#emptyTrash');
+  if (btn) btn.onclick = async () => {
+    if (!(await confirmModal('Empty the trash?', `${plural(me.stats.trash, 'item')} will be removed from the server for good. This cannot be undone.`, 'Empty trash'))) return;
+    const r = await api('/api/trash/empty', { method: 'POST' });
+    toast(`Deleted ${plural(r.count, 'item')} forever`); loadStats(); route();
+  };
+}
 
 // ---------- Albums ----------
 function rangeLabel(a, b) {
@@ -498,36 +573,126 @@ async function pickAlbum(photoIds, done) {
 }
 
 // ---------- Profile ----------
-async function renderProfile() {
+// ---------- Settings ----------
+const SETTINGS_NAV = [
+  { id: 'profile', label: 'Profile', icon: 'user' },
+  { id: 'appearance', label: 'Appearance', icon: 'palette' },
+  { id: 'library', label: 'Library', icon: 'img' },
+  { id: 'security', label: 'Sign-in & devices', icon: 'lock' },
+  { id: 'users', label: 'Users', icon: 'users', admin: true },
+  { id: 'drives', label: 'Drives', icon: 'drive', admin: true },
+  { id: 'server', label: 'Server', icon: 'server', admin: true },
+];
+// Wrap whatever a settings section rendered into the settings layout (side menu + content).
+function inSettings(section) {
+  const items = SETTINGS_NAV.filter((n) => !n.admin || state.user.is_admin);
+  const link = (n) => `<a href="#/settings/${n.id}" class="${n.id === section ? 'on' : ''}">${ICON[n.icon]}<span>${n.label}</span></a>`;
+  const wrap = document.createElement('div'); wrap.className = 'settings';
+  wrap.innerHTML = `<nav class="set-nav" aria-label="Settings"><h1>Settings</h1>${items.filter((n) => !n.admin).map(link).join('')}
+    ${state.user.is_admin ? `<div class="side-label">Admin</div>${items.filter((n) => n.admin).map(link).join('')}` : ''}</nav><div class="set-body"></div>`;
+  wrap.lastChild.append(...view.childNodes);
+  view.replaceChildren(wrap);
+}
+const toggleHtml = (key, label, hint, on) => `<label class="toggle"><span><b>${label}</b><small>${hint}</small></span>
+  <input type="checkbox" role="switch" data-setting="${key}" ${on ? 'checked' : ''}><i></i></label>`;
+function deviceName(ua) {
+  if (!ua) return 'Unknown device';
+  const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : /curl|node|python/i.test(ua) ? 'Script' : 'Browser';
+  const os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows' : /Mac OS X|Macintosh/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : '';
+  return os ? `${browser} on ${os}` : browser;
+}
+
+async function renderSettings(section) {
+  const admin = SETTINGS_NAV.find((n) => n.id === section)?.admin;
+  if (!SETTINGS_NAV.some((n) => n.id === section) || (admin && !state.user.is_admin)) return (location.hash = '#/settings/profile');
+  if (section === 'users') return renderUsers();
+  if (section === 'drives') return renderDrives();
   const token = (state.route = Symbol());
   const me = await api('/api/me');
   if (token !== state.route) return;
-  state.user = { ...state.user, ...me }; renderAccount();
-  const s = me.settings || {};
-  view.innerHTML = `
-    <div class="cards">
+  // Keep local settings: a change saved a moment ago may still be on its way to the server.
+  state.user = { ...state.user, ...me, settings: state.user.settings }; renderAccount();
+  const s = state.user.settings || {};
+
+  if (section === 'profile') {
+    view.innerHTML = `<div class="cards">
       <div class="card">
-        <div class="profile-head">${avatarHtml(me, 'lg')}<div><h1>${esc(me.display_name)}</h1><div class="muted">@${esc(me.username)}${me.is_admin ? '<span class="tag">Admin</span>' : ''}</div></div></div>
+        <div class="profile-head">${avatarHtml(me, 'lg')}<div><h1>${esc(me.display_name)}</h1><div class="muted">@${esc(me.username)}${me.is_admin ? '<span class="tag">Admin</span>' : ''} · joined ${fmtLong.format(new Date(me.created_at))}</div></div></div>
         <div class="stat-row">
           <div class="stat"><b>${me.stats.photos.toLocaleString()}</b><small>Photos</small></div>
           <div class="stat"><b>${me.stats.videos.toLocaleString()}</b><small>Videos</small></div>
           <div class="stat"><b>${me.stats.albums.toLocaleString()}</b><small>Albums</small></div>
-          <div class="stat"><b>${fmtSize(me.stats.bytes)}</b><small>Storage used</small></div>
+          <div class="stat"><b>${fmtSize(me.stats.bytes)}</b><small>Uploaded</small></div>
         </div>
+        ${me.stats.drive_items ? `<p class="muted small">You can also see ${plural(me.stats.drive_items, 'item')} on shared drives.</p>` : ''}
       </div>
       <form class="card" id="profileForm">
-        <h2>Profile</h2>
+        <h2>Your profile</h2>
         <label class="field"><span>Display name</span><input name="display_name" value="${esc(me.display_name)}" maxlength="60" required></label>
-        <div class="field"><span>Color</span></div>
+        <div class="field"><span>Color</span><small class="muted">Used for your avatar and around the app.</small></div>
         <div class="swatches">${COLORS.map((c) => `<button type="button" data-color="${c}" class="${c === me.color ? 'on' : ''}" style="background:${c}" aria-label="Color ${c}"></button>`).join('')}</div>
         <div class="row"><button class="btn primary">Save profile</button></div>
-      </form>
+      </form></div>`;
+    inSettings(section);
+    let color = me.color;
+    $('.swatches').onclick = (e) => {
+      const b = e.target.closest('[data-color]'); if (!b) return;
+      color = b.dataset.color; $$('.swatches button').forEach((x) => x.classList.toggle('on', x === b));
+    };
+    $('#profileForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const u = await api('/api/me', { method: 'PATCH', body: { display_name: e.target.display_name.value, color } });
+      state.user = { ...state.user, ...u, settings: state.user.settings }; toast('Profile saved'); renderSettings('profile');
+    };
+    return;
+  }
+
+  if (section === 'appearance') {
+    view.innerHTML = `<div class="cards">
       <div class="card">
-        <h2>Appearance</h2>
-        <div class="field"><span>Theme</span></div>
-        <div class="seg" id="themeSeg">${['system', 'light', 'dark'].map((t) => `<button type="button" data-theme="${t}" class="${(s.theme || 'system') === t ? 'on' : ''}">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div>
-        <label class="field"><span>Thumbnail size</span><input type="range" id="profileZoom" min="110" max="360" step="10" value="${s.tileSize || 200}" style="accent-color:var(--accent);padding:0"></label>
+        <h2>Theme</h2>
+        <div class="theme-cards" id="themeSeg">${[['system', 'Match system', 'Follows your device'], ['light', 'Light', 'Bright and airy'], ['dark', 'Dark', 'Easy on the eyes at night']].map(([t, l, h]) =>
+          `<button type="button" data-theme="${t}" class="theme-card ${(s.theme || 'system') === t ? 'on' : ''}"><span class="swatch-${t}"><i></i><i></i><i></i></span><b>${l}</b><small>${h}</small></button>`).join('')}</div>
       </div>
+      <div class="card">
+        <h2>Thumbnail size</h2>
+        <div class="size-row"><small>Smaller</small><input type="range" id="profileZoom" min="110" max="360" step="10" value="${s.tileSize || 200}"><small>Larger</small></div>
+        <p class="muted small">You can also change this with the slider in the top bar. On phones, thumbnails are shown a bit smaller.</p>
+      </div></div>`;
+    inSettings(section);
+    $('#themeSeg').onclick = (e) => {
+      const b = e.target.closest('[data-theme]'); if (!b) return;
+      saveSettings({ theme: b.dataset.theme }); markTheme();
+    };
+    $('#profileZoom').oninput = (e) => saveSettings({ tileSize: +e.target.value });
+    return;
+  }
+
+  if (section === 'library') {
+    const days = state.trashDays || 30;
+    view.innerHTML = `<div class="cards">
+      <div class="card">
+        <h2>Browsing</h2>
+        <label class="field"><span>Open Picturd on</span><select id="startPage">${[['timeline', 'Timeline'], ['albums', 'Albums'], ['favorites', 'Favorites'], ['videos', 'Videos']].map(([v, l]) => `<option value="${v}" ${(s.startPage || 'timeline') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        ${toggleHtml('timelineDrives', 'Show drive items in the timeline', 'Off: the timeline only shows your uploads. Drives stay in the sidebar.', s.timelineDrives !== false)}
+        ${toggleHtml('autoplay', 'Play videos automatically', 'Start playing when you open a video.', s.autoplay !== false)}
+      </div>
+      <div class="card">
+        <h2>Deleting</h2>
+        ${toggleHtml('confirmDelete', 'Ask before moving to the trash', 'Off: delete right away and use Undo if you change your mind.', !!s.confirmDelete)}
+        <div class="trash-row">${ICON.trash}<div><b>${me.stats.trash ? plural(me.stats.trash, 'item') : 'Nothing'} in the trash</b><small>${me.stats.trash ? `${fmtSize(me.stats.trash_bytes)} · ` : ''}Items are removed for good after ${days} days.</small></div><a class="btn" href="#/trash">Open trash</a></div>
+      </div></div>`;
+    inSettings(section);
+    $('#startPage').onchange = (e) => { saveSettings({ startPage: e.target.value }); toast('Saved'); };
+    $$('[data-setting]').forEach((i) => (i.onchange = () => { saveSettings({ [i.dataset.setting]: i.checked }); toast('Saved'); }));
+    return;
+  }
+
+  if (section === 'security') {
+    const { sessions } = await api('/api/me/sessions');
+    if (token !== state.route) return;
+    const others = sessions.filter((x) => !x.current).length;
+    view.innerHTML = `<div class="cards">
       <form class="card" id="pwForm">
         <h2>Change password</h2>
         <label class="field"><span>Current password</span><input name="current_password" type="password" autocomplete="current-password" required></label>
@@ -535,36 +700,66 @@ async function renderProfile() {
           <label class="field"><span>New password</span><input name="new_password" type="password" autocomplete="new-password" minlength="8" required></label>
           <label class="field"><span>Repeat new password</span><input name="repeat" type="password" autocomplete="new-password" minlength="8" required></label>
         </div>
+        <p class="muted small">At least 8 characters. Changing it signs you out on your other devices.</p>
         <div class="form-error" id="pwError" hidden></div>
         <div class="row"><button class="btn primary">Update password</button></div>
       </form>
-    </div>`;
-  let color = me.color;
-  $('.swatches').onclick = (e) => {
-    const b = e.target.closest('[data-color]'); if (!b) return;
-    color = b.dataset.color; $$('.swatches button').forEach((x) => x.classList.toggle('on', x === b));
-  };
-  $('#profileForm').onsubmit = async (e) => {
-    e.preventDefault();
-    const u = await api('/api/me', { method: 'PATCH', body: { display_name: e.target.display_name.value, color } });
-    state.user = { ...state.user, ...u }; toast('Profile saved'); renderProfile();
-  };
-  $('#themeSeg').onclick = (e) => {
-    const b = e.target.closest('[data-theme]'); if (!b) return;
-    $$('#themeSeg button').forEach((x) => x.classList.toggle('on', x === b));
-    saveSettings({ theme: b.dataset.theme });
-  };
-  $('#profileZoom').oninput = (e) => saveSettings({ tileSize: +e.target.value });
-  $('#pwForm').onsubmit = async (e) => {
-    e.preventDefault();
-    const f = e.target, err = $('#pwError');
-    err.hidden = true;
-    if (f.new_password.value !== f.repeat.value) { err.textContent = 'The new passwords don\'t match'; err.hidden = false; return; }
-    try {
-      await api('/api/me', { method: 'PATCH', body: { current_password: f.current_password.value, new_password: f.new_password.value } });
-      f.reset(); toast('Password updated');
-    } catch (ex) { err.textContent = ex.message; err.hidden = false; }
-  };
+      <div class="card">
+        <div class="card-head"><h2>Signed-in devices</h2>${others ? `<button class="btn ghost" id="signOutOthers">Sign out ${others === 1 ? 'the other device' : `all ${others} others`}</button>` : ''}</div>
+        <div class="devices">${sessions.map((x) => `<div class="device" data-id="${x.id}"><div class="dev-icon">${/iPhone|Android/.test(x.user_agent || '') ? '📱' : '💻'}</div>
+          <div class="info"><b>${esc(deviceName(x.user_agent))}${x.current ? '<span class="tag">This device</span>' : ''}</b><small>Signed in ${timeAgo(x.created_at)} · stays signed in until ${fmtLong.format(new Date(x.expires_at))}</small></div>
+          ${x.current ? '' : '<button class="btn danger-ghost" data-act="end">Sign out</button>'}</div>`).join('')}</div>
+      </div></div>`;
+    inSettings(section);
+    $('#pwForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const f = e.target, err = $('#pwError');
+      err.hidden = true;
+      if (f.new_password.value !== f.repeat.value) { err.textContent = 'The new passwords don\'t match'; err.hidden = false; return; }
+      try {
+        await api('/api/me', { method: 'PATCH', body: { current_password: f.current_password.value, new_password: f.new_password.value } });
+        toast('Password updated. Other devices were signed out.'); renderSettings('security');
+      } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+    };
+    const so = $('#signOutOthers');
+    if (so) so.onclick = async () => { await api('/api/me/sessions/sign-out-others', { method: 'POST' }); toast('Signed out other devices'); renderSettings('security'); };
+    $('.devices').onclick = async (e) => {
+      const b = e.target.closest('[data-act="end"]'); if (!b) return;
+      await api(`/api/me/sessions/${b.closest('.device').dataset.id}`, { method: 'DELETE' });
+      toast('Device signed out'); renderSettings('security');
+    };
+    return;
+  }
+
+  if (section === 'server') {
+    const srv = await api('/api/server');
+    if (token !== state.route) return;
+    const used = srv.disk ? srv.disk.total - srv.disk.free : 0;
+    const pct = srv.disk ? Math.round((used / srv.disk.total) * 100) : 0;
+    const row = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`;
+    view.innerHTML = `<div class="cards">
+      <div class="card">
+        <div class="card-head"><h2>Picturd ${esc(srv.version)}</h2><a class="btn ghost" href="https://github.com/zacadieux/Picturd/releases" target="_blank" rel="noopener">What's new</a></div>
+        <div class="stat-row">
+          <div class="stat"><b>${srv.users.toLocaleString()}</b><small>Users</small></div>
+          <div class="stat"><b>${srv.uploads.toLocaleString()}</b><small>Uploaded items</small></div>
+          <div class="stat"><b>${srv.drive_items.toLocaleString()}</b><small>Drive items</small></div>
+          <div class="stat"><b>${fmtSize(srv.upload_bytes)}</b><small>Uploads size</small></div>
+        </div>
+      </div>
+      ${srv.disk ? `<div class="card"><h2>Storage</h2>
+        <div class="disk"><i style="width:${pct}%" class="${pct > 90 ? 'full' : ''}"></i></div>
+        <p class="muted small">${fmtSize(srv.disk.free)} free of ${fmtSize(srv.disk.total)} on the data volume (${pct}% used). The database is ${fmtSize(srv.db_bytes || 0)}.</p></div>` : ''}
+      <div class="card"><h2>Configuration</h2><dl class="kv">
+        ${row('Data folder', `<code>${esc(srv.data_dir)}</code>`)}
+        ${row('Drives folder', srv.drive_roots.map((r) => `<code>${esc(r)}</code>`).join(' '))}
+        ${row('Trash kept for', `${srv.trash_days} days <small class="muted">(TRASH_DAYS)</small>`)}
+        ${row('Largest upload', `${(srv.max_upload_mb / 1024).toFixed(srv.max_upload_mb % 1024 ? 1 : 0)} GB <small class="muted">(MAX_UPLOAD_MB)</small>`)}
+        ${row('Node.js', esc(srv.node))}
+      </dl><p class="muted small">These come from the container's environment variables. Change them in your Portainer stack, then update the stack.</p></div>
+      </div>`;
+    inSettings(section);
+  }
 }
 
 // ---------- Users (admin) ----------
@@ -585,6 +780,7 @@ async function renderUsers() {
         ${u.id === state.user.id ? '' : `<button class="btn ghost" data-act="admin">${u.is_admin ? 'Remove admin' : 'Make admin'}</button><button class="btn danger-ghost" data-act="delete">Delete</button>`}
       </div>`).join('')}
     </div></div>`;
+  inSettings('users');
   $('#addUser').onclick = addUserModal;
   $('.user-list').onclick = async (e) => {
     const b = e.target.closest('[data-act]'); if (!b) return;
@@ -681,6 +877,7 @@ async function renderDrives() {
         Mount a folder or disk into the container under <code>${esc(roots[0])}</code>, for example <code>/mnt/photos:${esc(roots[0])}/photos:ro</code> in your stack or compose file. Then click <b>Add drive</b>, pick the folder and choose who can see it.
         Picturd reads the files where they are, makes thumbnails, and rescans on a schedule to pick up new, changed and deleted files.</div>`}
     </div>`;
+  inSettings('drives');
   $('#addDrive').onclick = () => driveModal(null, users, roots);
   view.querySelector('.cards').onclick = async (e) => {
     const b = e.target.closest('[data-act]'); if (!b) return;
@@ -792,7 +989,7 @@ function promptModal(title, placeholder, value = '', type = 'text') {
 function showShortcuts() {
   $('#modalBody').innerHTML = `<h2>Keyboard shortcuts</h2><div class="keys">
     <kbd>/</kbd><span>Search</span><kbd>u</kbd><span>Upload</span><kbd>Shift</kbd><span>+ click to select a range</span><kbd>Esc</kbd><span>Close viewer or clear selection</span>
-    <kbd>← →</kbd><span>Previous / next in viewer</span><kbd>Space</kbd><span>Play / pause video</span><kbd>i</kbd><span>Info panel</span><kbd>f</kbd><span>Favorite</span><kbd>Del</kbd><span>Delete</span><kbd>?</kbd><span>This list</span></div>
+    <kbd>← →</kbd><span>Previous / next in viewer</span><kbd>Space</kbd><span>Play / pause video</span><kbd>i</kbd><span>Info panel</span><kbd>f</kbd><span>Favorite</span><kbd>Del</kbd><span>Move to trash</span><kbd>?</kbd><span>This list</span></div>
     <div class="row"><button class="btn primary" data-close>Done</button></div>`;
   openModal();
   $('[data-close]', $('#modalBody')).onclick = closeModal;
@@ -830,7 +1027,7 @@ function showItem() {
     vImg.hidden = true; vVideo.hidden = false;
     vVideo.poster = `/media/preview/${p.id}?v=${p.v || ''}`;
     vVideo.src = `/media/original/${p.id}?v=${p.v || ''}`;
-    vVideo.play().catch(() => {});
+    if (state.user.settings?.autoplay !== false) vVideo.play().catch(() => {});
   } else {
     vVideo.hidden = true; vImg.hidden = false;
     vImg.src = `/media/thumb/${p.id}?v=${p.v || ''}`; // instant low-res, then the sharp preview
@@ -842,6 +1039,9 @@ function showItem() {
   $('#vCount').textContent = `${vIndex + 1} / ${state.next ? `${state.photos.length}+` : state.photos.length}`;
   $('#vFav').classList.toggle('on', p.favorite);
   $('#vDelete').hidden = !!p.read_only;
+  $('#vRestore').hidden = !state.trashMode;
+  $('#vFav').hidden = $('#vAlbum').hidden = !!state.trashMode;
+  $('#vDelete').title = state.trashMode ? 'Delete forever' : 'Move to trash (Del)';
   $('#vDownload').href = $('#vUnsupportedDl').href = `/media/original/${p.id}?download=1`;
   $('#vPrev').disabled = vIndex === 0;
   $('#vNext').disabled = vIndex === state.photos.length - 1 && !state.next;
@@ -903,15 +1103,30 @@ $('#vFav').onclick = async () => {
   p.favorite = upd.favorite; $('#vFav').classList.toggle('on', p.favorite); refreshTile(p);
 };
 $('#vAlbum').onclick = () => pickAlbum([state.photos[vIndex].id], () => { if (!$('#vInfoPanel').hidden) renderInfo(state.photos[vIndex]); });
-$('#vDelete').onclick = async () => {
-  const p = state.photos[vIndex];
-  if (!(await confirmModal(`Delete this ${p.media_type === 'video' ? 'video' : 'photo'}?`, `${p.original_name} will be removed from the server. This cannot be undone.`, 'Delete'))) return;
-  await api(`/api/photos/${p.id}`, { method: 'DELETE' });
+function dropFromViewer(p) {
   view.querySelector(`.tile[data-id="${p.id}"]`)?.remove();
   state.photos.splice(vIndex, 1); state.byId.delete(p.id);
   loadStats();
   if (!state.photos.length) { closeViewer(); return route(); }
   vIndex = Math.min(vIndex, state.photos.length - 1); showItem();
+}
+$('#vDelete').onclick = async () => {
+  const p = state.photos[vIndex];
+  const kind = p.media_type === 'video' ? 'video' : 'photo';
+  if (state.trashMode) {
+    if (!(await confirmModal(`Delete this ${kind} forever?`, `${p.original_name} will be removed from the server. This cannot be undone.`, 'Delete forever'))) return;
+    await api(`/api/photos/${p.id}`, { method: 'DELETE' });
+    toast(`Deleted ${p.original_name} forever`);
+    return dropFromViewer(p);
+  }
+  if (state.user.settings?.confirmDelete && !(await confirmModal(`Move this ${kind} to the trash?`, `You can restore it from Trash for ${state.trashDays || 30} days.`, 'Move to trash'))) return;
+  await trashItems([p.id], () => { vDirty = true; dropFromViewer(p); });
+};
+$('#vRestore').onclick = async () => {
+  const p = state.photos[vIndex];
+  await api('/api/photos/bulk', { method: 'POST', body: { ids: [p.id], action: 'restore' } });
+  toast(`Restored ${p.original_name}`);
+  dropFromViewer(p);
 };
 // Hide controls after a moment of no mouse movement.
 let idleTimer;
@@ -989,7 +1204,7 @@ async function uploadFiles(files) {
   const render = (title) => {
     box.innerHTML = `<div class="h"><span>${title}</span><button class="icon-btn" style="width:28px;height:28px" aria-label="Hide" onclick="this.closest('.uploads').hidden=true"><svg viewBox="0 0 24 24" style="width:16px;height:16px"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
       <div class="bar"><i style="width:${Math.round((sent / total) * 100)}%"></i></div>
-      <div class="d">${counts.added} added${counts.duplicate ? ` · ${counts.duplicate} already in library` : ''}${counts.error ? ` · ${counts.error} failed` : ''}${counts.unsupported ? ` · ${counts.unsupported} skipped` : ''}</div>
+      <div class="d">${counts.added} added${counts.restored ? ` · ${counts.restored} restored from trash` : ''}${counts.duplicate ? ` · ${counts.duplicate} already in library` : ''}${counts.error ? ` · ${counts.error} failed` : ''}${counts.unsupported ? ` · ${counts.unsupported} skipped` : ''}</div>
       ${current ? `<div class="cur">${esc(current)}</div>` : ''}${errors.length ? `<div class="cur" style="color:var(--danger)">${esc(errors.slice(-1)[0])}</div>` : ''}`;
   };
   render(label);
@@ -1017,7 +1232,7 @@ async function uploadFiles(files) {
   render(counts.error ? 'Upload finished with errors' : 'Upload complete');
   if (!counts.error) setTimeout(() => (box.hidden = true), 5000);
   loadStats();
-  if (!state.selected.size && viewer.hidden && !/^#\/(profile|users)/.test(location.hash)) route();
+  if (!state.selected.size && viewer.hidden && !/^#\/settings/.test(location.hash)) route();
 }
 function xhrUpload(fd, onProgress) {
   return new Promise((resolve, reject) => {
@@ -1039,6 +1254,7 @@ function xhrUpload(fd, onProgress) {
 async function loadStats() {
   try {
     const me = await api('/api/me');
+    const tc = $('#trashCount'); tc.hidden = !me.stats.trash; tc.textContent = me.stats.trash.toLocaleString();
     $('#stats').innerHTML = `${plural(me.stats.photos, 'photo')} · ${plural(me.stats.videos, 'video')}<br>${fmtSize(me.stats.bytes)} uploaded${me.stats.drive_items ? `<br>${me.stats.drive_items.toLocaleString()} on drives` : ''}`;
   } catch {}
 }

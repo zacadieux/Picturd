@@ -10,6 +10,7 @@ services:
     environment:
       # Largest single upload, in MB (videos can be big).
       MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-4096}"
+      TRASH_DAYS: "${TRASH_DAYS:-30}"
       # Timezone used to interpret file dates when a photo has no EXIF date.
       TZ: "${TZ:-UTC}"
       # Set to 1 when running behind a reverse proxy (Caddy, Traefik, nginx) so secure cookies work.

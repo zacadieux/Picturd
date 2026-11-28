@@ -7,8 +7,9 @@ A small, self-hosted photo and video gallery for a household or a group of frien
 ## Features
 
 - **Drives**: admins add folders that already hold photos and videos, such as a NAS share, USB disk or old backup, and choose which users can see each one. Picturd indexes them in place, without copying, and rescans on a schedule (manual, 15 minutes to weekly) to pick up new, changed and deleted files. Drive items are read-only, and favorites stay per person.
-- **Accounts with private libraries.** The first person to open Picturd creates the admin account. Admins add, remove and reset other accounts from **Manage users**. Each person only ever sees their own photos, videos and albums.
-- **Profiles**: display name, avatar color, password change, theme (system, light or dark) and thumbnail size, all saved to the account so they follow you between devices.
+- **Accounts with private libraries.** The first person to open Picturd creates the admin account. Admins add, remove and reset other accounts under **Settings → Users**. Each person only ever sees their own photos, videos and albums.
+- **Settings**: one place with sections for Profile (name, avatar color), Appearance (theme and thumbnail size), Library (start page, whether drive items show in the timeline, video autoplay, ask before deleting), and Sign-in & devices (change password, see where you're signed in, sign out other devices). Admins also get Users, Drives and a Server overview (version, disk space, configuration). Settings are saved to the account, so they follow you between devices.
+- **Trash with undo**: deleting moves items to the Trash, with an Undo button on the confirmation. Restore or delete forever from the Trash page. Items are removed for good after 30 days (`TRASH_DAYS`).
 - **Videos**: MP4, MOV, WebM, MKV, AVI, 3GP and MPEG. Picturd reads the recording date, duration, resolution and GPS (when present) with ffprobe, makes a poster thumbnail with ffmpeg, and plays videos in the viewer with seeking. Formats your browser can't play (for example some HEVC or AVI files) offer a download instead.
 - **Upload** with the button or by dragging files anywhere onto the page, with a progress panel. Duplicates are detected by content hash and skipped.
 - **Timeline** grouped by month and day, newest first, in a justified grid that keeps each item's shape. Month headers stick while you scroll, and a **date scrubber** on the right jumps straight to any month.
@@ -58,6 +59,7 @@ To back up, copy the `data` folder (stop the container first, or use `sqlite3 pi
 | --- | --- | --- |
 | `PICTURD_PORT` | `3000` | Port on the host |
 | `MAX_UPLOAD_MB` | `4096` | Largest single file accepted |
+| `TRASH_DAYS` | `30` | Days deleted items stay in the trash before they're removed for good |
 | `TZ` | `UTC` | Timezone used for file dates when an item has no capture date |
 | `PICTURD_DRIVES_ROOT` | `/drives` | Drives must be mounted inside this folder (comma-separate several roots) |
 | `TRUST_PROXY` | empty | Set to `1` behind a reverse proxy so client IPs and secure cookies work |

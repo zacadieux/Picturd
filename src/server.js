@@ -12,6 +12,9 @@ const PORT = +process.env.PORT || 3000;
 // Subquery: ids of enabled drives a user (bound parameter) can see.
 const ACCESSIBLE_SOURCES = `SELECT sa.source_id FROM source_access sa JOIN sources s2 ON s2.id = sa.source_id WHERE sa.user_id = ? AND s2.enabled = 1`;
 const MAX_UPLOAD_MB = +process.env.MAX_UPLOAD_MB || 4096;
+// Deleted uploads stay in the trash this many days, then are removed for good.
+const TRASH_DAYS = Math.max(1, +process.env.TRASH_DAYS || 30);
+const VERSION = require('../package.json').version;
 
 const app = express();
 app.disable('x-powered-by');
@@ -83,9 +86,10 @@ app.use(['/api', '/media'], auth.requireUser);
 // ---------- Profile ----------
 function userStats(uid) {
   const own = db.prepare(`SELECT COUNT(*) FILTER (WHERE media_type = 'image') AS photos, COUNT(*) FILTER (WHERE media_type = 'video') AS videos,
-    IFNULL(SUM(size), 0) AS bytes, (SELECT COUNT(*) FROM albums WHERE user_id = ?) AS albums FROM photos WHERE user_id = ?`).get(uid, uid);
+    IFNULL(SUM(size), 0) AS bytes, (SELECT COUNT(*) FROM albums WHERE user_id = ?) AS albums FROM photos WHERE user_id = ? AND deleted_at IS NULL`).get(uid, uid);
   const drive = db.prepare(`SELECT COUNT(*) AS n FROM photos WHERE source_id IN (${ACCESSIBLE_SOURCES})`).get(uid);
-  return { ...own, drive_items: drive.n };
+  const trash = db.prepare('SELECT COUNT(*) AS n, IFNULL(SUM(size), 0) AS bytes FROM photos WHERE user_id = ? AND deleted_at IS NOT NULL').get(uid);
+  return { ...own, drive_items: drive.n, trash: trash.n, trash_bytes: trash.bytes };
 }
 app.get('/api/me', (req, res) => res.json({ ...auth.publicUser(req.user), stats: userStats(req.user.id) }));
 app.patch('/api/me', (req, res) => {
@@ -97,6 +101,8 @@ app.patch('/api/me', (req, res) => {
     const next = { ...cur };
     if (['system', 'light', 'dark'].includes(b.settings.theme)) next.theme = b.settings.theme;
     if (Number.isFinite(b.settings.tileSize)) next.tileSize = Math.max(100, Math.min(400, Math.round(b.settings.tileSize)));
+    for (const k of ['timelineDrives', 'autoplay', 'confirmDelete']) if (typeof b.settings[k] === 'boolean') next[k] = b.settings[k];
+    if (['timeline', 'albums', 'favorites', 'videos'].includes(b.settings.startPage)) next.startPage = b.settings.startPage;
     db.prepare('UPDATE users SET settings = ? WHERE id = ?').run(JSON.stringify(next), id);
   }
   if (b.new_password !== undefined) {
@@ -107,6 +113,28 @@ app.patch('/api/me', (req, res) => {
   }
   const u = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
   res.json({ ...auth.publicUser(u), stats: userStats(id) });
+});
+
+// Signed-in devices.
+app.get('/api/me/sessions', (req, res) => res.json({ sessions: auth.listSessions(req, req.user.id) }));
+app.post('/api/me/sessions/sign-out-others', (req, res) => { auth.destroyOtherSessions(req, req.user.id); res.json({ sessions: auth.listSessions(req, req.user.id) }); });
+app.delete('/api/me/sessions/:id', (req, res) => {
+  if (!auth.destroySessionById(req.user.id, req.params.id)) return res.status(404).json({ error: 'Not found' });
+  res.json({ sessions: auth.listSessions(req, req.user.id) });
+});
+
+// Server overview for the admin settings page.
+app.get('/api/server', auth.requireAdmin, (req, res) => {
+  let disk = null;
+  try { const s = fs.statfsSync(DIRS.root); disk = { free: s.bavail * s.bsize, total: s.blocks * s.bsize }; } catch {}
+  const totals = db.prepare(`SELECT COUNT(*) FILTER (WHERE source_id IS NULL) AS uploads, COUNT(*) FILTER (WHERE source_id IS NOT NULL) AS drive_items,
+    IFNULL(SUM(size) FILTER (WHERE source_id IS NULL), 0) AS upload_bytes FROM photos`).get();
+  res.json({
+    version: VERSION, node: process.version, data_dir: DIRS.root, drive_roots: drives.ROOTS, trash_days: TRASH_DAYS,
+    max_upload_mb: MAX_UPLOAD_MB, disk, ...totals,
+    users: db.prepare('SELECT COUNT(*) AS n FROM users').get().n,
+    db_bytes: (() => { try { return fs.statSync(path.join(DIRS.root, 'picturd.db')).size; } catch { return null; } })(),
+  });
 });
 
 // ---------- User management (admins) ----------
@@ -244,17 +272,32 @@ const VISIBLE = `(p.user_id = ? OR p.source_id IN (${ACCESSIBLE_SOURCES}))`;
 const PHOTO_SELECT = `SELECT p.*, s.name AS source_name,
   EXISTS(SELECT 1 FROM favorites f WHERE f.photo_id = p.id AND f.user_id = ?) AS fav
   FROM photos p LEFT JOIN sources s ON s.id = p.source_id`;
+// Same, minus anything in the trash: what timelines, albums and favorites work with.
+const LIVE = `(${VISIBLE} AND p.deleted_at IS NULL)`;
 const visiblePhoto = (req, id) => db.prepare(`${PHOTO_SELECT} WHERE p.id = ? AND ${VISIBLE}`).get(req.user.id, +id, req.user.id, req.user.id);
 const ownedPhoto = (req, id) => db.prepare('SELECT * FROM photos WHERE id = ? AND user_id = ?').get(+id, req.user.id);
 const ownAlbum = (req, id) => db.prepare('SELECT * FROM albums WHERE id = ? AND user_id = ?').get(+id, req.user.id);
 const visibleIds = (req, ids) => {
-  const st = db.prepare(`SELECT p.id FROM photos p WHERE p.id = ? AND ${VISIBLE}`);
+  const st = db.prepare(`SELECT p.id FROM photos p WHERE p.id = ? AND ${LIVE}`);
   return (ids || []).map(Number).filter((id) => id && st.get(id, req.user.id, req.user.id));
 };
-const ownedIds = (req, ids) => {
-  const st = db.prepare('SELECT id FROM photos WHERE id = ? AND user_id = ?');
+const ownedIds = (req, ids, trashed = false) => {
+  const st = db.prepare(`SELECT id FROM photos WHERE id = ? AND user_id = ? AND deleted_at IS ${trashed ? 'NOT ' : ''}NULL`);
   return (ids || []).map(Number).filter((id) => id && st.get(id, req.user.id));
 };
+const trashIds = db.transaction((ids) => { const st = db.prepare("UPDATE photos SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?"); ids.forEach((id) => st.run(id)); });
+const restoreIds = db.transaction((ids) => { const st = db.prepare('UPDATE photos SET deleted_at = NULL WHERE id = ?'); ids.forEach((id) => st.run(id)); });
+function purgeIds(ids) {
+  const get = db.prepare('SELECT * FROM photos WHERE id = ?'), del = db.prepare('DELETE FROM photos WHERE id = ?');
+  for (const id of ids) { const p = get.get(id); if (!p) continue; del.run(id); removePhotoFiles(p); }
+}
+// Empty items that have sat in the trash longer than TRASH_DAYS.
+function purgeExpiredTrash() {
+  const cutoff = new Date(Date.now() - TRASH_DAYS * 864e5).toISOString();
+  const ids = db.prepare('SELECT id FROM photos WHERE deleted_at IS NOT NULL AND deleted_at < ?').all(cutoff).map((r) => r.id);
+  if (ids.length) { purgeIds(ids); console.log(`Trash: removed ${ids.length} item(s) older than ${TRASH_DAYS} days`); }
+  return ids.length;
+}
 const setFavorite = db.transaction((uid, ids, on) => {
   const add = db.prepare('INSERT OR IGNORE INTO favorites (user_id, photo_id) VALUES (?, ?)');
   const del = db.prepare('DELETE FROM favorites WHERE user_id = ? AND photo_id = ?');
@@ -280,7 +323,8 @@ app.post('/api/photos', upload.array('files', 500), async (req, res) => {
 app.get('/api/photos', (req, res) => {
   const uid = req.user.id;
   const { where, params } = parseQuery(req.query.q);
-  where.unshift(VISIBLE); params.unshift(uid, uid);
+  if (req.query.trash === '1') { where.unshift('p.user_id = ? AND p.deleted_at IS NOT NULL'); params.unshift(uid); }
+  else { where.unshift(LIVE); params.unshift(uid, uid); }
   let join = '';
   const joinParams = [];
   if (req.query.album) {
@@ -334,12 +378,21 @@ app.patch('/api/photos/:id', (req, res) => {
 app.post('/api/photos/bulk', (req, res) => {
   const action = req.body.action;
   if (action === 'delete') {
-    // Only your own uploads can be deleted; drive items are read-only.
+    // Moves your own uploads to the trash; drive items are read-only.
     const ids = ownedIds(req, req.body.ids);
-    const get = db.prepare('SELECT * FROM photos WHERE id = ?');
-    const del = db.prepare('DELETE FROM photos WHERE id = ?');
-    for (const id of ids) { const p = get.get(id); del.run(id); removePhotoFiles(p); }
-    return res.json({ ok: true, count: ids.length, skipped: (req.body.ids || []).length - ids.length });
+    trashIds(ids);
+    return res.json({ ok: true, count: ids.length, skipped: (req.body.ids || []).length - ids.length, trash_days: TRASH_DAYS });
+  }
+  if (action === 'restore') {
+    const ids = ownedIds(req, req.body.ids, true);
+    restoreIds(ids);
+    return res.json({ ok: true, count: ids.length });
+  }
+  if (action === 'purge') {
+    // Delete forever: only items already in the trash.
+    const ids = ownedIds(req, req.body.ids, true);
+    purgeIds(ids);
+    return res.json({ ok: true, count: ids.length });
   }
   if (action === 'favorite' || action === 'unfavorite') {
     const ids = visibleIds(req, req.body.ids);
@@ -349,17 +402,24 @@ app.post('/api/photos/bulk', (req, res) => {
   res.status(400).json({ error: 'Unknown action' });
 });
 
+// Moves an upload to the trash. If it's already in the trash, deletes it forever.
 app.delete('/api/photos/:id', (req, res) => {
   const p = ownedPhoto(req, req.params.id);
   if (!p) return res.status(visiblePhoto(req, req.params.id) ? 403 : 404).json({ error: visiblePhoto(req, req.params.id) ? 'Items on a drive are read-only' : 'Not found' });
-  db.prepare('DELETE FROM photos WHERE id = ?').run(p.id);
-  removePhotoFiles(p);
-  res.json({ ok: true });
+  if (p.deleted_at) { purgeIds([p.id]); return res.json({ ok: true, purged: true }); }
+  trashIds([p.id]);
+  res.json({ ok: true, trashed: true, trash_days: TRASH_DAYS });
+});
+app.post('/api/trash/empty', (req, res) => {
+  const ids = db.prepare('SELECT id FROM photos WHERE user_id = ? AND deleted_at IS NOT NULL').all(req.user.id).map((r) => r.id);
+  purgeIds(ids);
+  res.json({ ok: true, count: ids.length });
 });
 
 // Months that have items, for the timeline scrubber.
 app.get('/api/timeline', (req, res) => {
-  const rows = db.prepare(`SELECT substr(taken_at,1,7) AS month, COUNT(*) AS count FROM photos p WHERE ${VISIBLE} GROUP BY month ORDER BY month DESC`).all(req.user.id, req.user.id);
+  const uploadsOnly = req.query.source === 'uploads' ? ' AND p.source_id IS NULL' : '';
+  const rows = db.prepare(`SELECT substr(taken_at,1,7) AS month, COUNT(*) AS count FROM photos p WHERE ${LIVE}${uploadsOnly} GROUP BY month ORDER BY month DESC`).all(req.user.id, req.user.id);
   res.json({ months: rows, total: rows.reduce((s, r) => s + r.count, 0) });
 });
 
@@ -390,7 +450,7 @@ app.get('/media/original/:id', sendMedia('original'));
 // ---------- Albums ----------
 // Counts, dates and covers only include items the owner can still see: if they lose access to a
 // drive, its items drop out of their albums (and come back if access is restored).
-const VISIBLE_TO_OWNER = (alias) => `(${alias}.user_id = a.user_id OR ${alias}.source_id IN (SELECT sa.source_id FROM source_access sa
+const VISIBLE_TO_OWNER = (alias) => `${alias}.deleted_at IS NULL AND (${alias}.user_id = a.user_id OR ${alias}.source_id IN (SELECT sa.source_id FROM source_access sa
   JOIN sources s2 ON s2.id = sa.source_id WHERE sa.user_id = a.user_id AND s2.enabled = 1))`;
 const albumSelect = `
   SELECT a.*, COUNT(p.id) AS count,
@@ -461,11 +521,13 @@ app.use((err, req, res, next) => {
 
 for (const f of fs.readdirSync(DIRS.tmp)) fs.rmSync(path.join(DIRS.tmp, f), { force: true, recursive: true });
 auth.pruneSessions();
+purgeExpiredTrash();
 
 if (require.main === module) {
   const server = app.listen(PORT, () => console.log(`Picturd listening on http://0.0.0.0:${PORT} (data: ${DIRS.root}, drives under: ${drives.ROOTS.join(', ')})`));
   drives.startScheduler();
   setInterval(auth.pruneSessions, 6 * 3600e3).unref();
+  setInterval(purgeExpiredTrash, 3600e3).unref();
   // Docker sends SIGTERM on stop/update. Node as PID 1 ignores it by default, so the container
   // waited 10 s and was killed mid-write. Stop accepting requests, close the database, exit.
   const shutdown = (sig) => {
@@ -480,3 +542,4 @@ if (require.main === module) {
 }
 
 module.exports = app;
+module.exports.purgeExpiredTrash = purgeExpiredTrash;
