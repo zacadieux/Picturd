@@ -404,6 +404,8 @@ function nextDay(dateStr) {
   return d.toISOString().slice(0, 10);
 }
 
+// GET ?ids=1,2,3 is for the Android app, whose download manager can only fetch a link.
+app.get('/api/photos/zip', (req, res) => zipIds(req, res, req.query.ids));
 app.get('/api/photos/:id', (req, res) => {
   const p = visiblePhoto(req, req.params.id);
   if (!p) return res.status(404).json({ error: 'Not found' });
@@ -488,8 +490,6 @@ async function sendZip(res, rows, filename) {
 }
 const zipName = (name) => `${String(name).replace(/[\\/:]/g, '-').replace(/[*?"<>|\x00-\x1f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Picturd'}.zip`;
 // ids come from a form post (so the browser shows its own download progress) or JSON.
-// GET ?ids=1,2,3 is for the Android app, whose download manager can only fetch a link.
-app.get('/api/photos/zip', (req, res) => zipIds(req, res, req.query.ids));
 app.post('/api/photos/zip', express.urlencoded({ extended: false, limit: '2mb' }), (req, res) => zipIds(req, res, req.body.ids));
 async function zipIds(req, res, raw) {
   const ids = [...new Set(String(raw || '').split(',').concat(Array.isArray(raw) ? raw : []).map(Number).filter(Boolean))];
