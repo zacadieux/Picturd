@@ -511,8 +511,16 @@ app.post('/api/albums/:id/photos/remove', (req, res) => {
 
 // ---------- Frontend ----------
 const PUBLIC = path.join(__dirname, '..', 'public');
-app.use(express.static(PUBLIC, { index: false, maxAge: '1h' }));
-app.get(/^\/(?!api|media).*/, (req, res) => res.sendFile(path.join(PUBLIC, 'index.html')));
+// index.html points at app.js and app.css with ?v=<version>, so after an update every browser
+// loads the new code at once instead of mixing new HTML with a cached old script.
+const INDEX_HTML = fs.readFileSync(path.join(PUBLIC, 'index.html'), 'utf8')
+  .replace('href="/app.css"', `href="/app.css?v=${VERSION}"`)
+  .replace('src="/app.js"', `src="/app.js?v=${VERSION}"`);
+app.use(express.static(PUBLIC, {
+  index: false,
+  setHeaders: (res, file) => res.set('Cache-Control', /\.(js|css)$/.test(file) ? 'no-cache' : 'public, max-age=3600'),
+}));
+app.get(/^\/(?!api|media).*/, (req, res) => res.set('Cache-Control', 'no-cache').type('html').send(INDEX_HTML));
 
 app.use((err, req, res, next) => {
   console.error(err);

@@ -272,4 +272,11 @@ test('logout ends the session; SPA fallback serves index.html', async () => {
   await zac.post('/api/auth/logout');
   assert.equal((await zac.json('GET', '/api/photos')).status, 401);
   assert.match(await (await fetch(`${base}/albums`)).text(), /Picturd/);
+  // After an update, browsers must load the new script, not a cached old one.
+  const page = await fetch(`${base}/`);
+  const v = require('../package.json').version;
+  assert.equal(page.headers.get('cache-control'), 'no-cache');
+  const html = await page.text();
+  assert.ok(html.includes(`/app.js?v=${v}`) && html.includes(`/app.css?v=${v}`));
+  assert.equal((await fetch(`${base}/app.js?v=${v}`)).headers.get('cache-control'), 'no-cache');
 });
