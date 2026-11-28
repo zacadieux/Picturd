@@ -7,6 +7,7 @@ const { ingestFile, ingestToDrive, removePhotoFiles, derivativePath } = require(
 const drives = require('./drives');
 const { parseQuery } = require('./search');
 const auth = require('./auth');
+const { streamZip } = require('./zip');
 
 const PORT = +process.env.PORT || 3000;
 // Subquery: ids of enabled drives a user (bound parameter) can see.
@@ -455,6 +456,43 @@ app.get('/api/timeline', (req, res) => {
   res.json({ months: rows, total: rows.reduce((s, r) => s + r.count, 0) });
 });
 
+// ---------- Zip downloads ----------
+// Many items at once: the originals, streamed as one zip (stored, not recompressed).
+const MAX_ZIP_ITEMS = 20000;
+function originalPath(p) {
+  if (!p.source_id) return path.join(DIRS.originals, p.stored_name);
+  const src = db.prepare('SELECT path FROM sources WHERE id = ?').get(p.source_id);
+  return src ? path.join(src.path, p.rel_path) : null;
+}
+async function sendZip(res, rows, filename) {
+  res.set({ 'Content-Type': 'application/zip', 'Cache-Control': 'no-store' });
+  res.attachment(filename);
+  // taken_at is a naive local time: parse it as local so the zip shows the same clock time.
+  const entries = rows.map((p) => ({ name: p.original_name || `item-${p.id}`, file: originalPath(p) || '', date: new Date(p.taken_at) }));
+  try { await streamZip(res, entries); res.end(); }
+  catch (e) { if (!/client went away/.test(e.message)) console.error('Zip download failed:', e.message); res.destroy(); }
+}
+const zipName = (name) => `${String(name).replace(/[\\/:]/g, '-').replace(/[*?"<>|\x00-\x1f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Picturd'}.zip`;
+// ids come from a form post (so the browser shows its own download progress) or JSON.
+app.post('/api/photos/zip', express.urlencoded({ extended: false, limit: '2mb' }), async (req, res) => {
+  const ids = [...new Set(String(req.body.ids || '').split(',').concat(Array.isArray(req.body.ids) ? req.body.ids : []).map(Number).filter(Boolean))];
+  if (!ids.length) return res.status(400).json({ error: 'No items chosen' });
+  if (ids.length > MAX_ZIP_ITEMS) return res.status(400).json({ error: `At most ${MAX_ZIP_ITEMS.toLocaleString('en-US')} items per download` });
+  const st = db.prepare(`SELECT p.* FROM photos p WHERE p.id = ? AND ${LIVE}`);
+  const rows = ids.map((id) => st.get(id, req.user.id, req.user.id)).filter(Boolean)
+    .sort((a, b) => (a.taken_at < b.taken_at ? -1 : a.taken_at > b.taken_at ? 1 : a.id - b.id));
+  if (!rows.length) return res.status(404).json({ error: 'Not found' });
+  await sendZip(res, rows, zipName(`Picturd ${rows.length} ${rows.length === 1 ? 'item' : 'items'}`));
+});
+app.get('/api/albums/:id/zip', async (req, res) => {
+  const a = ownAlbum(req, req.params.id);
+  if (!a) return res.status(404).json({ error: 'Not found' });
+  const rows = db.prepare(`SELECT p.* FROM photos p JOIN album_photos ap ON ap.photo_id = p.id AND ap.album_id = ? WHERE ${LIVE} ORDER BY p.taken_at, p.id LIMIT ${MAX_ZIP_ITEMS}`)
+    .all(a.id, req.user.id, req.user.id);
+  if (!rows.length) return res.status(404).json({ error: 'This album is empty' });
+  await sendZip(res, rows, zipName(a.name));
+});
+
 // ---------- Media ----------
 const mediaCache = { maxAge: '30d', headers: { 'Cache-Control': 'private, max-age=2592000, immutable' } };
 function sendMedia(kind) {
@@ -464,11 +502,8 @@ function sendMedia(kind) {
     if (kind === 'original') {
       if (req.query.download) res.attachment(p.original_name);
       res.type(p.mime || 'application/octet-stream');
-      let file = path.join(DIRS.originals, p.stored_name);
-      if (p.source_id) {
-        const src = db.prepare('SELECT path FROM sources WHERE id = ?').get(p.source_id);
-        file = path.join(src.path, p.rel_path);
-      }
+      const file = originalPath(p);
+      if (!file) return res.status(404).end();
       // sendFile supports Range requests, which video seeking needs.
       return res.sendFile(file, { ...mediaCache, dotfiles: 'allow' }, (err) => { if (err && !res.headersSent) res.status(404).end(); });
     }
