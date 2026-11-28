@@ -66,6 +66,15 @@ Rescans pick up new, changed and deleted files. If a drive is missing or empty w
 
 **Remove** on a drive only deletes Picturd's index and thumbnails. It never touches the files.
 
+### Uploading into a drive
+
+By default drives are mounted read-only (`:ro`), and Picturd never writes to them. To let people upload straight onto a drive:
+
+1. In the stack, give that folder its own line without `:ro`, for example `- /mnt/nas/photos:/drives/photos`, and click **Update the stack**. Then add the drive using that path, `/drives/photos`. Leaving the broad `/mnt` and `/media` lines read-only keeps everything else protected.
+2. In Picturd, open **Settings → Drives → Edit** on the drive and tick **Allow uploads to this drive**. If the folder is still read-only, the window says so.
+
+Now everyone who can see the drive gets a choice when they upload: **My library** (private, can be deleted later) or the drive. Files sent to the drive are saved in `Picturd uploads/<username>/<YYYY-MM>/` inside it, then indexed like the rest of the drive. Like other drive items they're read-only in Picturd, so delete them on the drive itself if needed.
+
 ## First sign-in
 
 Open `http://<your-server>:3000`. The first account you create becomes the admin. Add accounts for everyone else under **Users** in the account menu.

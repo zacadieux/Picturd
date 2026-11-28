@@ -469,3 +469,13 @@ body.trash-mode .selbar { background: var(--ink); color: var(--bg); }
 .cards > * { min-width: 0; }
 .drive-actions { flex: none; }
 .drive-actions .btn svg { width: 16px; height: 16px; }
+
+/* ---------- Upload target ---------- */
+.targets { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
+.targets .target { display: flex; gap: 12px; align-items: flex-start; padding: 12px; border: 1px solid var(--line); border-radius: 12px; cursor: pointer; }
+.targets .target:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.targets .target input { margin-top: 3px; accent-color: var(--accent); }
+.targets .target svg { width: 20px; height: 20px; color: var(--accent); flex: none; margin-top: 1px; }
+.targets .target b { display: block; font-size: 14px; }
+.targets .target small { color: var(--muted); font-size: 12.5px; }
+.targets .target code { font-size: 12px; }

@@ -3,7 +3,7 @@ const fs = require('fs');
 const express = require('express');
 const multer = require('multer');
 const { db, DIRS } = require('./db');
-const { ingestFile, removePhotoFiles, derivativePath } = require('./ingest');
+const { ingestFile, ingestToDrive, removePhotoFiles, derivativePath } = require('./ingest');
 const drives = require('./drives');
 const { parseQuery } = require('./search');
 const auth = require('./auth');
@@ -179,11 +179,14 @@ app.delete('/api/users/:id', auth.requireAdmin, (req, res) => {
 
 // ---------- Drives ----------
 // Admins add folders (mounted drives) that Picturd indexes in place, and choose who can see each one.
+// Can Picturd write into this folder? Drives mounted with :ro can't take uploads.
+const writable = (dir) => { try { fs.accessSync(dir, fs.constants.W_OK); return true; } catch { return false; } };
 function driveInfo(src) {
   const counts = db.prepare(`SELECT COUNT(*) FILTER (WHERE media_type = 'image') AS photos, COUNT(*) FILTER (WHERE media_type = 'video') AS videos,
     IFNULL(SUM(size), 0) AS bytes FROM photos WHERE source_id = ?`).get(src.id);
   const user_ids = db.prepare('SELECT user_id FROM source_access WHERE source_id = ? ORDER BY user_id').all(src.id).map((r) => r.user_id);
-  return { ...src, enabled: !!src.enabled, ...counts, user_ids, online: fs.existsSync(src.path), scan: drives.scanStatus(src.id) };
+  const online = fs.existsSync(src.path);
+  return { ...src, enabled: !!src.enabled, allow_uploads: !!src.allow_uploads, ...counts, user_ids, online, writable: online && writable(src.path), scan: drives.scanStatus(src.id) };
 }
 function setDriveUsers(sourceId, userIds) {
   const valid = db.prepare('SELECT 1 FROM users WHERE id = ?');
@@ -198,9 +201,10 @@ const INTERVALS = [0, 15, 60, 360, 1440, 10080];
 const cleanInterval = (v, dflt) => (INTERVALS.includes(+v) ? +v : dflt);
 
 app.get('/api/me/drives', (req, res) => {
-  const rows = db.prepare(`SELECT s.id, s.name, (SELECT COUNT(*) FROM photos WHERE source_id = s.id) AS count
+  const rows = db.prepare(`SELECT s.id, s.name, s.path, s.allow_uploads, (SELECT COUNT(*) FROM photos WHERE source_id = s.id) AS count
     FROM sources s WHERE s.id IN (${ACCESSIBLE_SOURCES}) ORDER BY s.name`).all(req.user.id);
-  res.json({ drives: rows });
+  // uploads: this person can save new files onto the drive (switched on by an admin, and the folder is writable).
+  res.json({ drives: rows.map(({ path: p, allow_uploads, ...d }) => ({ ...d, uploads: !!allow_uploads && writable(p) })) });
 });
 app.get('/api/drives', auth.requireAdmin, (req, res) => {
   res.json({ roots: drives.ROOTS, drives: db.prepare('SELECT * FROM sources ORDER BY name').all().map(driveInfo) });
@@ -214,8 +218,8 @@ app.post('/api/drives', auth.requireAdmin, (req, res) => {
   const clash = db.prepare('SELECT name, path FROM sources').all().find((d) => real === d.path || real.startsWith(d.path + path.sep) || d.path.startsWith(real + path.sep));
   if (clash) return res.status(409).json({ error: `That folder overlaps the drive "${clash.name}" (${clash.path})` });
   const name = String(req.body.name || path.basename(real)).trim().slice(0, 80) || path.basename(real);
-  const info = db.prepare('INSERT INTO sources (name, path, scan_interval_min, auto_album) VALUES (?, ?, ?, ?)')
-    .run(name, real, cleanInterval(req.body.scan_interval_min, 360), cleanAutoAlbum(req.body.auto_album));
+  const info = db.prepare('INSERT INTO sources (name, path, scan_interval_min, auto_album, allow_uploads) VALUES (?, ?, ?, ?, ?)')
+    .run(name, real, cleanInterval(req.body.scan_interval_min, 360), cleanAutoAlbum(req.body.auto_album), req.body.allow_uploads === true ? 1 : 0);
   setDriveUsers(info.lastInsertRowid, req.body.user_ids);
   drives.requestScan(info.lastInsertRowid);
   res.json(driveInfo(db.prepare('SELECT * FROM sources WHERE id = ?').get(info.lastInsertRowid)));
@@ -226,6 +230,7 @@ app.patch('/api/drives/:id', auth.requireAdmin, (req, res) => {
   const b = req.body;
   if (typeof b.name === 'string' && b.name.trim()) db.prepare('UPDATE sources SET name = ? WHERE id = ?').run(b.name.trim().slice(0, 80), src.id);
   if (typeof b.enabled === 'boolean') db.prepare('UPDATE sources SET enabled = ? WHERE id = ?').run(b.enabled ? 1 : 0, src.id);
+  if (typeof b.allow_uploads === 'boolean') db.prepare('UPDATE sources SET allow_uploads = ? WHERE id = ?').run(b.allow_uploads ? 1 : 0, src.id);
   if (b.scan_interval_min !== undefined) db.prepare('UPDATE sources SET scan_interval_min = ? WHERE id = ?').run(cleanInterval(b.scan_interval_min, src.scan_interval_min), src.id);
   if (b.auto_album !== undefined) db.prepare('UPDATE sources SET auto_album = ? WHERE id = ?').run(cleanAutoAlbum(b.auto_album), src.id);
   if (Array.isArray(b.user_ids)) setDriveUsers(src.id, b.user_ids);
@@ -324,11 +329,21 @@ const setFavorite = db.transaction((uid, ids, on) => {
 app.post('/api/photos', upload.array('files', 500), async (req, res) => {
   const results = [];
   const mtimes = [].concat(req.body?.lastModified || []);
+  // driveId: save onto that drive's folder instead of the private library.
+  let source = null;
+  if (req.body?.driveId) {
+    source = db.prepare(`SELECT * FROM sources WHERE id = ? AND allow_uploads = 1 AND id IN (${ACCESSIBLE_SOURCES})`).get(+req.body.driveId, req.user.id);
+    const why = !source ? "You can't upload to that drive" : !writable(source.path) ? `The drive "${source.name}" is mounted read-only, so it can't take uploads` : null;
+    if (why) { (req.files || []).forEach((f) => fs.rmSync(f.path, { force: true })); return res.status(403).json({ error: why }); }
+  }
   for (const [i, f] of (req.files || []).entries()) {
     const name = Buffer.from(f.originalname, 'latin1').toString('utf8');
-    const r = await ingestFile(f.path, name, { userId: req.user.id, move: true, mtime: +mtimes[i] || undefined });
+    const mtime = +mtimes[i] || undefined;
+    const r = source ? await ingestToDrive(f.path, name, { source, username: req.user.username, mtime })
+      : await ingestFile(f.path, name, { userId: req.user.id, move: true, mtime });
     results.push({ status: r.status, name: r.name, error: r.error, photo: publicPhoto(r.photo) });
   }
+  if (source && results.some((r) => r.status === 'added')) drives.syncAutoAlbums(source.id);
   const album = req.body?.albumId && ownAlbum(req, req.body.albumId);
   if (album) {
     const add = db.prepare('INSERT OR IGNORE INTO album_photos (album_id, photo_id) VALUES (?, ?)');
