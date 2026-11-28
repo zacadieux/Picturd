@@ -483,6 +483,8 @@ $('#selRemove').onclick = async () => {
 function downloadItems(ids) {
   if (!ids.length) return;
   if (ids.length === 1) { const a = document.createElement('a'); a.href = `/media/original/${ids[0]}?download=1`; a.click(); return; }
+  // The Android app hands downloads to the phone's download manager, which can only fetch a link.
+  if (phoneApp) { phoneApp.download(`${location.origin}/api/photos/zip?ids=${ids.join(',')}`); toast(`Downloading a zip of ${plural(ids.length, 'item')}`); return; }
   const f = document.createElement('form');
   f.method = 'POST'; f.action = '/api/photos/zip'; f.hidden = true;
   f.innerHTML = `<input type="hidden" name="ids" value="${ids.join(',')}">`;

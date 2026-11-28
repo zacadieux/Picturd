@@ -488,8 +488,11 @@ async function sendZip(res, rows, filename) {
 }
 const zipName = (name) => `${String(name).replace(/[\\/:]/g, '-').replace(/[*?"<>|\x00-\x1f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Picturd'}.zip`;
 // ids come from a form post (so the browser shows its own download progress) or JSON.
-app.post('/api/photos/zip', express.urlencoded({ extended: false, limit: '2mb' }), async (req, res) => {
-  const ids = [...new Set(String(req.body.ids || '').split(',').concat(Array.isArray(req.body.ids) ? req.body.ids : []).map(Number).filter(Boolean))];
+// GET ?ids=1,2,3 is for the Android app, whose download manager can only fetch a link.
+app.get('/api/photos/zip', (req, res) => zipIds(req, res, req.query.ids));
+app.post('/api/photos/zip', express.urlencoded({ extended: false, limit: '2mb' }), (req, res) => zipIds(req, res, req.body.ids));
+async function zipIds(req, res, raw) {
+  const ids = [...new Set(String(raw || '').split(',').concat(Array.isArray(raw) ? raw : []).map(Number).filter(Boolean))];
   if (!ids.length) return res.status(400).json({ error: 'No items chosen' });
   if (ids.length > MAX_ZIP_ITEMS) return res.status(400).json({ error: `At most ${MAX_ZIP_ITEMS.toLocaleString('en-US')} items per download` });
   const st = db.prepare(`SELECT p.* FROM photos p WHERE p.id = ? AND ${LIVE}`);
@@ -497,7 +500,7 @@ app.post('/api/photos/zip', express.urlencoded({ extended: false, limit: '2mb' }
     .sort((a, b) => (a.taken_at < b.taken_at ? -1 : a.taken_at > b.taken_at ? 1 : a.id - b.id));
   if (!rows.length) return res.status(404).json({ error: 'Not found' });
   await sendZip(res, rows, zipName(`Picturd ${rows.length} ${rows.length === 1 ? 'item' : 'items'}`));
-});
+}
 app.get('/api/albums/:id/zip', async (req, res) => {
   const a = ownAlbum(req, req.params.id);
   if (!a) return res.status(404).json({ error: 'Not found' });
