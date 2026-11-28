@@ -16,7 +16,7 @@ const db = new Database(path.join(DATA_DIR, 'picturd.db'));
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 const PHOTOS_TABLE = `
 CREATE TABLE photos (
@@ -198,6 +198,13 @@ migrateV2();
 migrateV3();
 migrateV4();
 migrateV5();
+// v5 -> v6: drives an admin opens for uploads (the folder must also be mounted writable).
+if (db.pragma('user_version', { simple: true }) < 6) {
+  db.transaction(() => {
+    db.exec('ALTER TABLE sources ADD COLUMN allow_uploads INTEGER NOT NULL DEFAULT 0');
+    db.pragma('user_version = 6');
+  })();
+}
 // The timeline mixes uploads and drives, so it pages through all photos by date. Without this
 // index every page sorted the whole table (about 80 ms at 200k items; about 1 ms with it).
 db.exec('CREATE INDEX IF NOT EXISTS idx_photos_taken_all ON photos(taken_at DESC, id DESC)');
