@@ -6,7 +6,8 @@ RUN apt-get update \
 WORKDIR /app
 ENV NODE_ENV=production
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+# --ignore-scripts: better-sqlite3 and sharp ship prebuilt binaries for linux x64/arm64, so no compiler or python is needed
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY src ./src
 COPY public ./public
 ENV DATA_DIR=/data PORT=3000
