@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/root"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical">
+
+    <com.google.android.material.appbar.MaterialToolbar
+        android:id="@+id/toolbar"
+        android:layout_width="match_parent" android:layout_height="?attr/actionBarSize"
+        app:title="@string/backup_title"
+        app:navigationIcon="?attr/homeAsUpIndicator" />
+
+    <ScrollView
+        android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <LinearLayout
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingStart="20dp" android:paddingEnd="20dp" android:paddingBottom="32dp">
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/enabled"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:paddingTop="8dp" android:paddingBottom="8dp"
+                android:text="Back up this phone automatically"
+                android:textAppearance="?attr/textAppearanceTitleMedium" />
+
+            <TextView
+                android:id="@+id/status"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:textAppearance="?attr/textAppearanceBodyMedium" />
+
+            <LinearLayout
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="12dp" android:orientation="horizontal">
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/now"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:text="Back up now" />
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/permission"
+                    style="@style/Widget.Material3.Button.TonalButton"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:text="Allow access to photos"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <TextView style="@style/Picturd.Section" android:text="Save to" />
+            <RadioGroup
+                android:id="@+id/targets"
+                android:layout_width="match_parent" android:layout_height="wrap_content" />
+            <TextView
+                android:id="@+id/targetsNote"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:textAppearance="?attr/textAppearanceBodySmall" />
+
+            <TextView style="@style/Picturd.Section" android:text="Phone folders" />
+            <LinearLayout
+                android:id="@+id/folders"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="vertical" />
+
+            <TextView style="@style/Picturd.Section" android:text="What to back up" />
+            <RadioGroup
+                android:id="@+id/since"
+                android:layout_width="match_parent" android:layout_height="wrap_content">
+                <RadioButton
+                    android:id="@+id/sinceAll"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:text="Everything in those folders, including older photos" />
+                <RadioButton
+                    android:id="@+id/sinceNew"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:text="Only new photos and videos from now on" />
+            </RadioGroup>
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/videos"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:text="Include videos" />
+
+            <TextView style="@style/Picturd.Section" android:text="When" />
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/wifi"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:text="Only on Wi-Fi" />
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/charging"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:text="Only while charging" />
+
+            <TextView style="@style/Picturd.Section" android:text="Account" />
+            <TextView
+                android:id="@+id/account"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:textAppearance="?attr/textAppearanceBodyMedium" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/signOut"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text="Sign out of this phone" />
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>
