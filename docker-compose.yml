@@ -1,7 +1,8 @@
 services:
   picturd:
+    # Uses the published image. To build from this checkout instead: docker compose up -d --build
+    image: ghcr.io/zacadieux/picturd:${PICTURD_TAG:-latest}
     build: .
-    image: picturd:latest
     container_name: picturd
     restart: unless-stopped
     ports:

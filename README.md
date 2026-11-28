@@ -1,5 +1,7 @@
 # Picturd
 
+[![Docker image](https://github.com/zacadieux/Picturd/actions/workflows/docker.yml/badge.svg)](https://github.com/zacadieux/Picturd/actions/workflows/docker.yml)
+
 A small, self-hosted photo and video gallery for a household or a group of friends. Everyone gets their own account and private library. Upload photos and videos and Picturd sorts them into a timeline by the date they were taken, makes fast thumbnails, and lets you organise them into albums.
 
 ## Features
@@ -24,12 +26,14 @@ Supported photo formats: JPEG, PNG, WebP, GIF, TIFF, AVIF. HEIC is not supported
 
 ## Deploy with Portainer
 
-See [deploy/PORTAINER.md](deploy/PORTAINER.md). It covers importing a prebuilt amd64 or arm64 image, and pasting `deploy/portainer-stack.yml` in as a stack.
+GitHub Actions publishes a multi-arch image (amd64 and arm64) to `ghcr.io/zacadieux/picturd:latest` on every push to `main`. In Portainer, add a stack from **Repository**: use `https://github.com/zacadieux/Picturd` with compose path `deploy/portainer-stack.yml`. Full steps are in [deploy/PORTAINER.md](deploy/PORTAINER.md).
 
 ## Run with Docker Compose
 
 ```bash
 cp .env.example .env      # optional: port, timezone, upload limit
+docker compose up -d      # pulls ghcr.io/zacadieux/picturd:latest
+# or build from this checkout instead:
 docker compose up -d --build
 ```
 
