@@ -4,6 +4,7 @@ name: Android app
 # Pushes to main also publish it on the "android-latest" GitHub release, so it can be
 # downloaded straight onto a phone:
 #   https://github.com/<owner>/<repo>/releases/download/android-latest/picturd.apk
+# Pull requests from this repository publish a test build on the "android-preview" pre-release.
 #
 # Signing: add the repository secrets ANDROID_KEYSTORE_BASE64 (a base64 .jks file) and
 # ANDROID_KEYSTORE_PASSWORD (key alias "picturd", same password). Without them the APK is
@@ -66,3 +67,13 @@ jobs:
           gh release view android-latest >/dev/null 2>&1 || \
             gh release create android-latest --title "Picturd for Android" --notes "The newest Android app, built from main. Download picturd.apk on your phone and open it to install." --latest=false
           gh release upload android-latest picturd.apk --clobber
+      - name: Publish a test build on the android-preview pre-release
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh release view android-preview >/dev/null 2>&1 || \
+            gh release create android-preview --prerelease --target "${{ github.event.pull_request.head.sha }}" --title "Picturd for Android (test build)" --notes "Test build from an open pull request. Download picturd.apk on your phone and open it to install." --latest=false
+          gh release edit android-preview --notes "Test build from pull request #$PR (${GITHUB_SHA::7}). Download picturd.apk on your phone and open it to install."
+          gh release upload android-preview picturd.apk --clobber
