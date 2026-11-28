@@ -2,7 +2,8 @@ name: Docker image
 
 # Builds the image for amd64 and arm64 and publishes it to GitHub Container Registry:
 #   ghcr.io/zacadieux/picturd:latest   newest commit on main
-#   ghcr.io/zacadieux/picturd:0.2.0    from a v0.2.0 tag (also :0.2)
+#   ghcr.io/zacadieux/picturd:0.10.0   the version in package.json, on every main build (also :0.10)
+#   ghcr.io/zacadieux/picturd:sha-abc1234  one exact commit
 # Pull requests build the image but don't publish it.
 on:
   push:
@@ -46,6 +47,12 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Version from package.json
+        id: ver
+        run: |
+          v=$(node -p "require('./package.json').version")
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "minor=${v%.*}" >> "$GITHUB_OUTPUT"
       - name: Image tags
         id: meta
         uses: docker/metadata-action@v5
@@ -54,6 +61,8 @@ jobs:
           images: ghcr.io/${{ github.repository_owner }}/picturd
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=${{ steps.ver.outputs.version }},enable={{is_default_branch}}
+            type=raw,value=${{ steps.ver.outputs.minor }},enable={{is_default_branch}}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha,format=short

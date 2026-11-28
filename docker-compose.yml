@@ -5,6 +5,7 @@ services:
     build: .
     container_name: picturd
     restart: unless-stopped
+    stop_grace_period: 15s
     ports:
       - "${PICTURD_PORT:-3000}:3000"
     environment:
@@ -15,14 +16,18 @@ services:
       TZ: "${TZ:-UTC}"
       # Set to 1 when running behind a reverse proxy (Caddy, Traefik, nginx) so secure cookies work.
       TRUST_PROXY: "${TRUST_PROXY:-}"
+      # Files a drive scan indexes at once (1-8). Lower it on a slow NAS.
+      SCAN_CONCURRENCY: "${SCAN_CONCURRENCY:-3}"
+      # How alike look-alike duplicates must be (0-12, lower = stricter).
+      DUPLICATE_SIMILARITY: "${DUPLICATE_SIMILARITY:-4}"
       # Drives must be mounted inside this folder.
       PICTURD_DRIVES_ROOT: /drives
     volumes:
       # Library: originals, thumbnails, previews and the SQLite database (accounts included).
       - ./data:/data
-      # Drives: folders Picturd can index in place, read-only. Picturd only sees what's mounted
-      # under /drives. These make the host's disks, NAS shares and USB drives browsable when you
-      # add a drive (account menu > Drives > Add drive).
+      # Drives: folders Picturd indexes in place. Picturd only sees what's mounted under /drives.
+      # These make the host's disks, NAS shares and USB drives browsable when you add a drive
+      # (Settings > Drives > Add drive). To allow uploads into a drive, mount that folder without :ro.
       - /mnt:/drives/mnt:ro
       - /media:/drives/media:ro
       # - /volume1/photo:/drives/photo:ro   # Synology

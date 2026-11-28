@@ -34,12 +34,14 @@ All of these are optional.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `PICTURD_TAG` | `latest` | Image tag. Pin a release such as `0.2.0`, or follow `latest` |
+| `PICTURD_TAG` | `latest` | Image tag. Follow `latest`, pin a version such as `0.10.0`, or `0.10` for the newest 0.10.x |
 | `PICTURD_PORT` | `3000` | Port on the host |
 | `TZ` | `UTC` | Your timezone, for example `America/New_York` |
 | `TRUST_PROXY` | empty | Set to `1` behind a reverse proxy |
 | `MAX_UPLOAD_MB` | `4096` | Largest single upload |
 | `TRASH_DAYS` | `30` | Days deleted items stay in the trash |
+| `SCAN_CONCURRENCY` | `3` | Files a drive scan indexes at once (1 to 8). Lower it on a slow NAS or a small CPU |
+| `DUPLICATE_SIMILARITY` | `4` | How alike two photos must be to show as look-alikes on the Duplicates page (0 to 12, lower is stricter) |
 
 ## Drives (scan existing folders and disks)
 
@@ -54,7 +56,7 @@ Picturd can index folders that already hold photos and videos, such as a NAS sha
          # - /volume1/photo:/drives/photo:ro   # Synology, or any other folder
    ```
    If your photos live somewhere else, add a line for that folder, then click **Update the stack**. If you made the stack in the Web editor before version 0.4.2, add the two lines above yourself. A USB disk plugged in after the container started shows up after a restart of the stack.
-2. In Picturd, open the account menu and choose **Drives** (under Admin).
+2. In Picturd, open **Settings → Drives** (the account menu has a shortcut under Admin).
 3. Click **Add drive** and browse to the folder (or type its path, like `/drives/mnt/nas/photos`). The window shows which folder will be added and how many photos are directly inside. Give it a name, choose how often to rescan (manual, every 15 minutes, hourly, every 6 hours, daily or weekly), and tick who can see it.
 4. The first scan starts right away. Its progress shows on the page.
 
@@ -71,22 +73,25 @@ Rescans pick up new, changed and deleted files. If a drive is missing or empty w
 By default drives are mounted read-only (`:ro`), and Picturd never writes to them. To let people upload straight onto a drive:
 
 1. In the stack, give that folder its own line without `:ro`, for example `- /mnt/nas/photos:/drives/photos`, and click **Update the stack**. Then add the drive using that path, `/drives/photos`. Leaving the broad `/mnt` and `/media` lines read-only keeps everything else protected.
+   If you had already added the same folder through the read-only line (as `/drives/mnt/nas/photos`), remove that drive first, or its photos show up twice.
 2. In Picturd, open **Settings → Drives → Edit** on the drive and tick **Allow uploads to this drive**. If the folder is still read-only, the window says so.
 
 Now everyone who can see the drive gets a choice when they upload: **My library** (private, can be deleted later) or the drive. Files sent to the drive are saved in `Picturd uploads/<username>/<YYYY-MM>/` inside it, then indexed like the rest of the drive. Like other drive items they're read-only in Picturd, so delete them on the drive itself if needed.
 
 ## First sign-in
 
-Open `http://<your-server>:3000`. The first account you create becomes the admin. Add accounts for everyone else under **Users** in the account menu.
+Open `http://<your-server>:3000`. The first account you create becomes the admin. Add accounts for everyone else under **Settings → Users**.
 
 ## Updating
 
 - **Following `latest`**: open the stack, click **Update the stack**, and tick **Re-pull image and redeploy**. With GitOps updates and Re-pull image turned on, Portainer does this for you.
-- **Pinned tag**: change `PICTURD_TAG` to the new version and update the stack.
+- **Pinned tag**: change `PICTURD_TAG` to the new version (for example `0.10.0`) and update the stack.
 
-Your data volume is kept. Database upgrades run automatically when the container starts.
+Your data volume is kept. Database upgrades run automatically when the container starts, so check **Settings → Server** afterwards for the version. Going back to an older version after an upgrade isn't supported, so back up first if you might want to.
 
-Release tags come from Git tags. Pushing `v0.3.0` publishes `ghcr.io/zacadieux/picturd:0.3.0` and `:0.3`.
+After updating to 0.9 or later, Picturd checks photos indexed earlier for duplicates in the background (two at a time, so a NAS isn't swamped). The Duplicates page shows the progress.
+
+Every build of `main` is published as `latest`, as its version from `package.json` (such as `0.10.0` and `0.10`), and as `sha-<commit>`. A Git tag such as `v0.11.0` also publishes `0.11.0`.
 
 ## Where your data lives
 
@@ -114,5 +119,9 @@ node src/import.js --user <username> /import
 
 ## Troubleshooting
 
+- **A USB disk or NAS share mounted after the stack started doesn't show up**: restart the stack. If your host supports shared mounts (most Linux servers with systemd do), you can avoid this by adding `,rslave` to the line, for example `- /media:/drives/media:ro,rslave`. If the deploy then fails with "not a shared or slave mount", remove it again.
+- **"Mounted read-only" when allowing uploads into a drive**: that folder's line still ends in `:ro`. See *Uploading into a drive* above.
+- **Container shows as unhealthy**: open its logs in Portainer. Picturd prints why it stopped, for example a data folder it can't write to.
+
 - **`pull access denied` or `unauthorized` from ghcr.io**: the package is private. On GitHub, go to your profile, then **Packages**, then **picturd**, then **Package settings**. Set the visibility to **Public**. To keep it private instead, add a registry in Portainer (**Registries**, **Add registry**, **Custom**). Use URL `ghcr.io`, your GitHub username, and a personal access token with the `read:packages` scope.
-- **No server with internet access, or you want an offline copy**: `deploy/build-images.sh dist` builds importable `.tar.gz` images for both architectures. Import one under **Images**, then **Import**, and set `image: picturd:0.2.0` in the stack.
+- **No server with internet access, or you want an offline copy**: `deploy/build-images.sh dist` builds importable `.tar.gz` images for both architectures. Import one under **Images**, then **Import**, and set `image:` in the stack to the imported name (the script prints it, such as `picturd:0.10.0`).
