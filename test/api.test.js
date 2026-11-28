@@ -86,6 +86,10 @@ test('admin creates a second user who can sign in; non-admins cannot manage user
 test('cross-site POST is rejected', async () => {
   const r = await fetch(`${base}/api/albums`, { method: 'POST', headers: { Origin: 'https://evil.example', 'Content-Type': 'application/json' }, body: '{"name":"x"}' });
   assert.equal(r.status, 403);
+  const odd = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { Origin: 'null', 'Content-Type': 'application/json' }, body: '{}' });
+  assert.equal(odd.status, 403, 'an unparseable Origin is blocked, not a 500');
+  assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(r.headers.get('x-frame-options'), 'DENY');
 });
 
 let zacPhotos;
@@ -184,7 +188,12 @@ test('profile: settings, display name, password change', async () => {
   assert.equal(me.display_name, 'Samantha');
   assert.deepEqual(me.settings, { theme: 'dark', tileSize: 400 });
   assert.equal((await sam.json('PATCH', '/api/me', { current_password: 'wrong', new_password: 'newpassword' })).status, 400);
+  const otherDevice = client();
+  await otherDevice.json('POST', '/api/auth/login', { username: 'sam', password: 'password456' });
+  assert.equal((await otherDevice.json('GET', '/api/me')).status, 200);
   assert.equal((await sam.json('PATCH', '/api/me', { current_password: 'password456', new_password: 'newpassword' })).status, 200);
+  assert.equal((await otherDevice.json('GET', '/api/me')).status, 401, 'other devices are signed out');
+  assert.equal((await sam.json('GET', '/api/me')).status, 200, 'this device stays signed in');
   const fresh = client();
   assert.equal((await fresh.json('POST', '/api/auth/login', { username: 'sam', password: 'newpassword' })).status, 200);
 });

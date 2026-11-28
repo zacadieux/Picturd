@@ -131,6 +131,19 @@ test('rescan picks up new, changed and removed files and keeps favorites', async
   assert.equal(snow2.id, snow.id);
   assert.equal(snow2.taken_at, '2020-12-24T18:00:00');
   assert.equal(snow2.favorite, true);
+  assert.notEqual(snow2.v, snow.v, 'version changes so cached thumbnails refresh');
+});
+
+test('a folder that cannot be opened keeps its items instead of removing them', async () => {
+  const real = fs.promises.readdir;
+  const blocked = path.join(ROOT, 'family', '2020');
+  fs.promises.readdir = async (dir, ...rest) => { if (dir === blocked) throw Object.assign(new Error('EIO'), { code: 'EIO' }); return real(dir, ...rest); };
+  try {
+    await admin.post(`/api/drives/${family}/scan`);
+    const d = await waitForScan(admin, family);
+    assert.match(d.last_scan_status, /^warning: .*could not open folder 2020/);
+  } finally { fs.promises.readdir = real; }
+  assert.ok((await sam.get('/api/photos')).photos.some((p) => p.original_name === 'snow.jpg'));
 });
 
 test('an empty or unmounted drive keeps its index', async () => {
@@ -147,8 +160,12 @@ test('an empty or unmounted drive keeps its index', async () => {
 test('disabling hides a drive; removing it deletes only the index', async () => {
   await admin.call('PATCH', `/api/drives/${family}`, { enabled: false });
   assert.equal((await sam.get('/api/photos')).photos.length, 0);
+  const winter = (await sam.get('/api/albums')).albums[0];
+  assert.equal(winter.count, 0, 'album hides items from a drive the owner can no longer see');
+  assert.equal(winter.cover_id, null);
   await admin.call('PATCH', `/api/drives/${family}`, { enabled: true, user_ids: [samId] });
   assert.equal((await sam.get('/api/photos')).photos.length, 3);
+  assert.equal((await sam.get('/api/albums')).albums[0].count, 1, 'and shows them again when access returns');
   assert.equal((await kim.get('/api/photos')).photos.length, 0, 'user list replaced');
   assert.equal((await admin.call('DELETE', `/api/drives/${family}`)).status, 200);
   assert.equal((await sam.get('/api/photos')).photos.length, 0);

@@ -9,8 +9,10 @@ function hashPassword(pw) {
   const hash = crypto.scryptSync(pw, salt, 64, { N: 16384, r: 8, p: 1 });
   return `scrypt$16384$${salt.toString('base64')}$${hash.toString('base64')}`;
 }
+// Checked against when the username doesn't exist, so a sign-in takes as long either way.
+const DUMMY_HASH = hashPassword(crypto.randomBytes(16).toString('hex'));
 function verifyPassword(pw, stored) {
-  const [alg, N, salt, hash] = String(stored).split('$');
+  const [alg, N, salt, hash] = String(stored || DUMMY_HASH).split('$');
   if (alg !== 'scrypt') return false;
   const expected = Buffer.from(hash, 'base64');
   const got = crypto.scryptSync(pw, Buffer.from(salt, 'base64'), expected.length, { N: +N, r: 8, p: 1 });
@@ -25,6 +27,12 @@ function createSession(res, req, userId) {
   db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(sha(token), userId, expires.toISOString());
   res.cookie(COOKIE, token, { httpOnly: true, sameSite: 'lax', secure: req.secure, expires, path: '/' });
 }
+/** Sign a user out everywhere except the session making this request. */
+function destroyOtherSessions(req, userId) {
+  const token = readCookie(req);
+  db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').run(userId, token ? sha(token) : '');
+}
+const pruneSessions = () => db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(new Date().toISOString());
 function destroySession(req, res) {
   const token = readCookie(req);
   if (token) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha(token));
@@ -54,7 +62,9 @@ function requireAdmin(req, res, next) {
 function sameOrigin(req, res, next) {
   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
   const origin = req.headers.origin;
-  if (origin && new URL(origin).host !== req.headers.host) return res.status(403).json({ error: 'Cross-origin request blocked' });
+  let host = null;
+  try { host = origin && new URL(origin).host; } catch {}
+  if (origin && host !== req.headers.host) return res.status(403).json({ error: 'Cross-origin request blocked' });
   next();
 }
 
@@ -65,6 +75,7 @@ function loginLimiter(req, res, next) {
   const a = attempts.get(key);
   if (a && a.reset > now && a.count >= 10) return res.status(429).json({ error: 'Too many attempts. Try again in a few minutes.' });
   if (!a || a.reset <= now) attempts.set(key, { count: 0, reset: now + 15 * 60e3 });
+  if (attempts.size > 10000) for (const [k, v] of attempts) if (v.reset <= now) attempts.delete(k);
   req.countAttempt = () => attempts.get(key).count++;
   req.clearAttempts = () => attempts.delete(key);
   next();
@@ -77,4 +88,4 @@ function publicUser(u) {
   return { id: u.id, username: u.username, display_name: u.display_name, is_admin: !!u.is_admin, color: u.color, settings, created_at: u.created_at };
 }
 
-module.exports = { hashPassword, verifyPassword, createSession, destroySession, loadUser, requireUser, requireAdmin, sameOrigin, loginLimiter, publicUser };
+module.exports = { hashPassword, verifyPassword, createSession, destroySession, destroyOtherSessions, pruneSessions, loadUser, requireUser, requireAdmin, sameOrigin, loginLimiter, publicUser };
