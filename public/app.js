@@ -1076,7 +1076,12 @@ function closeViewer(fromRoute) {
   if (!fromRoute && history.state?.viewer) history.back();
   if (vDirty && !fromRoute) { vDirty = false; route(); }
 }
-window.addEventListener('popstate', () => { if (!viewer.hidden) { viewer.hidden = true; stopVideo(); document.body.style.overflow = ''; if (vDirty) { vDirty = false; route(); } } });
+// Back button (or swipe back on a phone) closes the viewer. Stop the slideshow too, or it keeps running hidden.
+window.addEventListener('popstate', () => {
+  if (viewer.hidden) return;
+  const dirty = vDirty; closeViewer(true);
+  if (dirty) { vDirty = false; route(); }
+});
 
 function showItem() {
   const p = state.photos[vIndex]; if (!p) return;

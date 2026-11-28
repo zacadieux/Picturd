@@ -302,9 +302,11 @@ const ownedIds = (req, ids, trashed = false) => {
 };
 const trashIds = db.transaction((ids) => { const st = db.prepare("UPDATE photos SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?"); ids.forEach((id) => st.run(id)); });
 const restoreIds = db.transaction((ids) => { const st = db.prepare('UPDATE photos SET deleted_at = NULL WHERE id = ?'); ids.forEach((id) => st.run(id)); });
+// One transaction for the rows (emptying a big trash was one disk sync per item), then the files.
 function purgeIds(ids) {
   const get = db.prepare('SELECT * FROM photos WHERE id = ?'), del = db.prepare('DELETE FROM photos WHERE id = ?');
-  for (const id of ids) { const p = get.get(id); if (!p) continue; del.run(id); removePhotoFiles(p); }
+  const gone = db.transaction(() => ids.map((id) => get.get(id)).filter(Boolean).map((p) => (del.run(p.id), p)))();
+  gone.forEach(removePhotoFiles);
 }
 // Empty items that have sat in the trash longer than TRASH_DAYS.
 function purgeExpiredTrash() {

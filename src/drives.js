@@ -94,14 +94,15 @@ async function runQueue() {
   } finally { running = false; }
 }
 
-async function* walk(root, dir = root, unreadable = []) {
+async function* walk(root, dir = root, unreadable = [], skipped = { heic: 0 }) {
   let entries;
   try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { unreadable.push(path.relative(root, dir)); return; }
   for (const e of entries) {
     if (e.name.startsWith('.') || e.name === '@eaDir' || e.name === '#recycle') continue; // hidden, Synology thumbnails, recycle bins
     const full = path.join(dir, e.name);
-    if (e.isDirectory()) yield* walk(root, full, unreadable);
+    if (e.isDirectory()) yield* walk(root, full, unreadable, skipped);
     else if (e.isFile() && isSupported(e.name)) yield full;
+    else if (e.isFile() && /\.(heic|heif)$/i.test(e.name)) skipped.heic++; // iPhone photos: not readable yet, but say so
   }
 }
 
@@ -120,8 +121,9 @@ async function scanSource(id, p) {
   const del = db.prepare('DELETE FROM photos WHERE id = ?');
 
   const unreadable = []; // folders we couldn't list: keep what's indexed under them
+  const skipped = { heic: 0 };
   const inflight = new Set();
-  for await (const full of walk(src.path, src.path, unreadable)) {
+  for await (const full of walk(src.path, src.path, unreadable, skipped)) {
     if (p.cancel) break;
     const rel = path.relative(src.path, full);
     seen.add(rel); // even if stat fails below, the file is there: don't drop it from the index
@@ -164,7 +166,7 @@ async function scanSource(id, p) {
     if (!seen.has(rel) && !underUnreadable(rel)) { del.run(row.id); removePhotoFiles(row); p.removed++; }
   }
   if (unreadable.length) { p.errors += unreadable.length; p.lastError = `could not open folder ${unreadable[0] || '(drive root)'}`; }
-  const parts = [`${p.found} items`, p.added && `${p.added} new`, p.updated && `${p.updated} updated`, p.removed && `${p.removed} removed`, p.errors && `${p.errors} failed`].filter(Boolean);
+  const parts = [`${p.found} items`, p.added && `${p.added} new`, p.updated && `${p.updated} updated`, p.removed && `${p.removed} removed`, p.errors && `${p.errors} failed`, skipped.heic && `${skipped.heic} HEIC skipped (not supported yet)`].filter(Boolean);
   finish(`${p.errors ? 'warning' : 'ok'}: ${parts.join(', ')}${p.lastError ? ` (last error: ${p.lastError})` : ''}`);
 }
 

@@ -19,7 +19,7 @@ A small, self-hosted photo and video gallery for a household or a group of frien
 - **Albums**: create, rename, delete, pick a cover, add from a selection, or upload straight into an album.
 - **Favorites** and a **Videos** view.
 - **Full-screen viewer** with arrow keys or swipe, zoom and pan (double-click, scroll wheel, pinch, or Z; zooming in loads the full-resolution original), a slideshow (S), an info panel, favorite, download original, add to album, delete, and controls that fade away while you watch.
-- **Search** by date, filename, camera or type: `2023`, `june 2024`, `2024-06-15`, `IMG_42`, `videos`. There is also a from/to date range filter.
+- **Search** by date, filename, camera, lens, drive folder or type: `2023`, `june 2024`, `2024-06-15`, `IMG_42`, `rome` (matches a drive folder named Rome), `videos`. There is also a from/to date range filter.
 - **Multi-select**: click the circle on an item, Shift-click for a range, or select a whole day at once.
 - **Keyboard shortcuts**: `/` search, `u` upload, `← →` navigate, `Space` play or pause, `i` info, `f` favorite, `?` show all.
 - Works on phones.

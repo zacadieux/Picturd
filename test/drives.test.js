@@ -253,3 +253,16 @@ test('a drive can fill albums automatically: per folder, kept in sync, and remov
   assert.deepStrictEqual(await albums(kim), {});
   assert.deepStrictEqual(await albums(sam), {});
 });
+
+test('search matches folders on a drive; HEIC files are reported as skipped', async () => {
+  await jpeg(path.join(ROOT, 'holiday', 'Lisbon', 'IMG_1.jpg'), '2023:06:01 10:00:00');
+  await jpeg(path.join(ROOT, 'holiday', 'Porto', 'IMG_2.jpg'), '2023:06:05 10:00:00');
+  fs.writeFileSync(path.join(ROOT, 'holiday', 'Porto', 'IMG_3.HEIC'), 'not really heic');
+  const d = await admin.post('/api/drives', { name: 'Holiday', path: path.join(ROOT, 'holiday'), user_ids: [samId], scan_interval_min: 0 });
+  const done = await waitForScan(admin, d.id);
+  assert.match(done.last_scan_status, /^ok: 2 items, 2 new, 1 HEIC skipped/);
+  const hits = (await sam.get('/api/photos?q=lisbon')).photos;
+  assert.deepStrictEqual(hits.map((p) => p.original_name), ['IMG_1.jpg']);
+  assert.strictEqual((await sam.get('/api/photos?q=porto%202023')).photos.length, 1);
+  await admin.call('DELETE', `/api/drives/${d.id}`);
+});

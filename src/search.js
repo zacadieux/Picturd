@@ -1,5 +1,5 @@
 // Turn a free-text query into SQL conditions.
-// Understands: video(s) · photo(s) · 2023 · 2023-06 · 2023-06-15 · "june" · "june 2023" · "15 june 2023"; everything else matches filename or camera.
+// Understands: video(s) · photo(s) · 2023 · 2023-06 · 2023-06-15 · "june" · "june 2023" · "15 june 2023"; everything else matches filename, camera, lens or folder on a drive.
 const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
 
 function monthIndex(tok) {
@@ -34,9 +34,10 @@ function parseQuery(q) {
   if (month) { where.push("substr(taken_at, 6, 2) = ?"); params.push(pad(month)); }
   if (day) { where.push("substr(taken_at, 9, 2) = ?"); params.push(pad(day)); }
   for (const t of text) {
-    where.push("(original_name LIKE ? ESCAPE '\\' OR IFNULL(camera,'') LIKE ? ESCAPE '\\')");
+    // Drive items also match their folder path, so "rome" finds photos/Rome/... on a drive.
+    where.push("(original_name LIKE ? ESCAPE '\\' OR IFNULL(camera,'') LIKE ? ESCAPE '\\' OR IFNULL(lens,'') LIKE ? ESCAPE '\\' OR IFNULL(rel_path,'') LIKE ? ESCAPE '\\')");
     const like = `%${t.replace(/[\\%_]/g, (c) => '\\' + c)}%`;
-    params.push(like, like);
+    params.push(like, like, like, like);
   }
   return { where, params };
 }
