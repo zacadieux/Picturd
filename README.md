@@ -21,6 +21,7 @@ A small, self-hosted photo and video gallery for a household or a group of frien
 - **Full-screen viewer** with arrow keys or swipe, zoom and pan (double-click, scroll wheel, pinch, or Z; zooming in loads the full-resolution original), a slideshow (S), an info panel, favorite, download original, add to album, delete, and controls that fade away while you watch.
 - **Search** by date, filename, camera, lens, drive folder or type: `2023`, `june 2024`, `2024-06-15`, `IMG_42`, `rome` (matches a drive folder named Rome), `videos`. There is also a from/to date range filter.
 - **Multi-select**: click the circle on an item, Shift-click for a range, or select a whole day at once.
+- **Download as zip**: select any number of items and click **Download**, or use **Download** on an album, to get the originals in one zip. It streams as it's made, without temp files, so large downloads (ZIP64 past 4 GB) start right away.
 - **Keyboard shortcuts**: `/` search, `u` upload, `← →` navigate, `Space` play or pause, `i` info, `f` favorite, `?` show all.
 - Works on phones.
 
@@ -133,6 +134,8 @@ All endpoints except `/api/auth/*` and `/healthz` need a signed-in session, and 
 | `POST` | `/api/photos` | multipart `files[]`, optional `albumId`, `driveId` (save onto a drive that allows uploads), `lastModified[]` |
 | `GET` | `/api/photos` | `q`, `from`, `to`, `album`, `favorite=1`, `type=image\|video`, `source=<drive id>\|uploads`, `limit`, `before` (cursor) |
 | `GET` / `PATCH` / `DELETE` | `/api/photos/:id` | PATCH accepts `favorite`, `taken_at` |
+| `POST` | `/api/photos/zip` | form or JSON `ids` (comma-separated): the originals as one zip, streamed |
+| `GET` | `/api/albums/:id/zip` | a whole album as one zip |
 | `POST` | `/api/photos/bulk` | `{ ids, action: delete \| favorite \| unfavorite }` |
 | `GET` | `/api/timeline` | item counts per month |
 | `GET` / `POST` | `/api/albums` | |

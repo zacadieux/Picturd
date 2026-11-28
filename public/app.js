@@ -469,6 +469,18 @@ $('#selRemove').onclick = async () => {
   toast(`Removed ${ids.length} from ${state.album.name}`);
   route();
 };
+// Download originals: one item directly, several as a zip. A real form post lets the
+// browser stream the zip to disk with its own progress bar, however big it gets.
+function downloadItems(ids) {
+  if (!ids.length) return;
+  if (ids.length === 1) { const a = document.createElement('a'); a.href = `/media/original/${ids[0]}?download=1`; a.click(); return; }
+  const f = document.createElement('form');
+  f.method = 'POST'; f.action = '/api/photos/zip'; f.hidden = true;
+  f.innerHTML = `<input type="hidden" name="ids" value="${ids.join(',')}">`;
+  document.body.append(f); f.submit(); f.remove();
+  toast(`Preparing a zip of ${plural(ids.length, 'item')}. It downloads as it's made.`);
+}
+$('#selDownload').onclick = () => downloadItems([...state.selected]);
 $('#selDelete').onclick = async () => {
   const ids = [...state.selected];
   if (state.trashMode) {
@@ -502,7 +514,7 @@ async function trashItems(ids, after = () => { route(); }) {
 function setTrashMode(on) {
   state.trashMode = on;
   document.body.classList.toggle('trash-mode', on);
-  $('#selFav').hidden = $('#selAlbum').hidden = on;
+  $('#selFav').hidden = $('#selAlbum').hidden = $('#selDownload').hidden = on;
   $('#selRestore').hidden = !on;
   $('#selDelete').textContent = on ? 'Delete forever' : 'Delete';
 }
@@ -554,7 +566,7 @@ async function renderAlbum(id) {
   $('#selRemove').hidden = false;
   const head = `<h1 id="albumTitle" title="Click to rename" style="cursor:text">${esc(album.name)}</h1>
     <div class="sub">${plural(album.count, 'item')}${album.first_taken ? ' · ' + rangeLabel(album.first_taken, album.last_taken) : ''}</div>
-    <div class="actions"><button class="btn" id="albumAdd">${ICON.plus}Upload to album</button><button class="btn ghost" id="albumDel">Delete album</button></div>`;
+    <div class="actions"><button class="btn" id="albumAdd">${ICON.plus}Upload to album</button>${album.count ? `<a class="btn ghost" id="albumZip" href="/api/albums/${album.id}/zip" download>Download</a>` : ''}<button class="btn ghost" id="albumDel">Delete album</button></div>`;
   await renderMediaView({ album: id }, { head, sub: ' ', emptyTitle: 'This album is empty', emptyText: 'Select items in your timeline and choose "Add to album", or drop files here to upload straight into this album.' });
   $('#subline')?.remove();
   $('#albumTitle').onclick = async () => {

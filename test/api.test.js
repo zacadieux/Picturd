@@ -25,6 +25,7 @@ function client() {
   const req = async (method, url, body) => {
     const opts = { method, headers: { cookie } };
     if (body instanceof FormData) opts.body = body;
+    else if (body instanceof URLSearchParams) { opts.body = body.toString(); opts.headers['Content-Type'] = 'application/x-www-form-urlencoded'; }
     else if (body !== undefined) { opts.body = JSON.stringify(body); opts.headers['Content-Type'] = 'application/json'; }
     const r = await fetch(base + url, opts);
     const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
@@ -222,6 +223,49 @@ test('trash: delete moves to trash, restore brings back, purge and empty remove 
   await zac.json('DELETE', `/api/photos/${c.id}`);
   assert.equal((await zac.post('/api/trash/empty')).count, 1);
   assert.equal((await zac.get('/api/me')).stats.trash, 0);
+});
+
+// Read a zip's central directory and each entry's bytes (stored entries only, which is all we write).
+function readZip(buf) {
+  const eocd = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  const count = buf.readUInt16LE(eocd + 10), cd = buf.readUInt32LE(eocd + 16);
+  const out = [];
+  for (let i = 0, o = cd; i < count; i++) {
+    const nameLen = buf.readUInt16LE(o + 28), extraLen = buf.readUInt16LE(o + 30), commentLen = buf.readUInt16LE(o + 32);
+    const size = buf.readUInt32LE(o + 24), crc = buf.readUInt32LE(o + 16), local = buf.readUInt32LE(o + 42);
+    const name = buf.toString('utf8', o + 46, o + 46 + nameLen);
+    const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
+    out.push({ name, size, crc, data: buf.subarray(start, start + size) });
+    o += 46 + nameLen + extraLen + commentLen;
+  }
+  return out;
+}
+
+test('download several items as a zip, and a whole album', async () => {
+  const a = await makeJpeg('zip-a.jpg', { date: '2021:04:01 09:00:00', color: '#a33' });
+  const b = await makeJpeg('zip-b.jpg', { date: '2021:04:02 09:00:00', color: '#3a3' });
+  const up = await zac.upload([a, b]);
+  const ids = up.results.map((r) => r.photo.id);
+  // A form post, as the browser sends it.
+  const r = await zac.req('POST', '/api/photos/zip', undefined);
+  assert.equal(r.status, 400);
+  const res = await zac.req('POST', '/api/photos/zip', new URLSearchParams({ ids: ids.join(',') }));
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-type'), 'application/zip');
+  assert.match(res.headers.get('content-disposition'), /attachment; filename="Picturd 2 items.zip"/);
+  const entries = readZip(Buffer.from(await res.arrayBuffer()));
+  assert.deepEqual(entries.map((e) => e.name), ['zip-a.jpg', 'zip-b.jpg']);
+  assert.ok(entries[0].data.equals(fs.readFileSync(a)));
+  assert.equal(entries[1].crc, require('zlib').crc32(fs.readFileSync(b)) >>> 0);
+  // Someone else's items are left out.
+  assert.equal((await sam.json('POST', '/api/photos/zip', { ids })).status, 404);
+
+  const album = await zac.post('/api/albums', { name: 'Spring / 2021', photoIds: ids });
+  const ar = await zac.req('GET', `/api/albums/${album.id}/zip`);
+  assert.equal(ar.status, 200);
+  assert.match(ar.headers.get('content-disposition'), /filename="Spring - 2021.zip"/);
+  assert.equal(readZip(Buffer.from(await ar.arrayBuffer())).length, 2);
+  assert.equal((await sam.req('GET', `/api/albums/${album.id}/zip`)).status, 404);
 });
 
 test('sessions: list devices, sign out one or all others', async () => {
