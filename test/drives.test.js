@@ -22,7 +22,8 @@ function client() {
   let cookie = '';
   const call = async (method, url, body) => {
     const opts = { method, headers: { cookie } };
-    if (body !== undefined) { opts.body = JSON.stringify(body); opts.headers['Content-Type'] = 'application/json'; }
+    if (body instanceof FormData) opts.body = body;
+    else if (body !== undefined) { opts.body = JSON.stringify(body); opts.headers['Content-Type'] = 'application/json'; }
     const r = await fetch(base + url, opts);
     const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
     return { status: r.status, body: await r.json().catch(() => null), res: r };
@@ -204,4 +205,125 @@ test('disabling hides a drive; removing it deletes only the index', async () => 
   assert.equal((await sam.get('/api/albums')).albums[0].count, 0);
   assert.ok(fs.existsSync(path.join(ROOT, 'family', 'clip.mp4')), 'files on the drive are untouched');
   assert.equal(fs.existsSync(path.join(process.env.DATA_DIR, 'thumbs', `s${family}`)), false);
+});
+
+test('a drive can fill albums automatically: per folder, kept in sync, and removals stick', async () => {
+  await jpeg(path.join(ROOT, 'trips', 'Rome', 'a.jpg'), '2021:05:01 10:00:00');
+  await jpeg(path.join(ROOT, 'trips', 'Rome', 'day2', 'b.jpg'), '2021:05:02 10:00:00', '#a84');
+  await jpeg(path.join(ROOT, 'trips', 'Oslo', 'c.jpg'), '2022:02:01 10:00:00', '#4a8');
+  await jpeg(path.join(ROOT, 'trips', 'loose.jpg'), '2022:03:01 10:00:00', '#888');
+  const d = await admin.post('/api/drives', { name: 'Trips', path: path.join(ROOT, 'trips'), user_ids: [samId], auto_album: 'folders', scan_interval_min: 0 });
+  assert.strictEqual(d.auto_album, 'folders');
+  await waitForScan(admin, d.id);
+  const albums = async (c) => Object.fromEntries((await c.get('/api/albums')).albums.filter((a) => /Trips/.test(a.description || '')).map((a) => [a.name, a]));
+  let sa = await albums(sam);
+  assert.deepStrictEqual(Object.keys(sa).sort(), ['Oslo', 'Rome', 'Trips']);
+  assert.strictEqual(sa.Rome.count, 2); // sub-folders are included
+  assert.strictEqual(sa.Trips.count, 1); // files at the top level go in an album named after the drive
+  assert.deepStrictEqual(await albums(kim), {}); // no access, no albums
+
+  // Removing a photo from the album sticks across rescans; new files join.
+  const rome = (await sam.get(`/api/photos?album=${sa.Rome.id}`)).photos;
+  const r = await sam.call('POST', `/api/albums/${sa.Rome.id}/photos/remove`, { photoIds: [rome[0].id] });
+  assert.strictEqual(r.status, 200);
+  await jpeg(path.join(ROOT, 'trips', 'Rome', 'c.jpg'), '2021:05:03 10:00:00', '#a48');
+  await admin.post(`/api/drives/${d.id}/scan`); await waitForScan(admin, d.id);
+  sa = await albums(sam);
+  assert.strictEqual(sa.Rome.count, 2); // 2 - 1 removed + 1 new
+
+  // A deleted album is not recreated.
+  await sam.call('DELETE', `/api/albums/${sa.Oslo.id}`);
+  await admin.post(`/api/drives/${d.id}/scan`); await waitForScan(admin, d.id);
+  assert.ok(!(await albums(sam)).Oslo);
+
+  // Someone given access later gets their own albums right away.
+  await admin.call('PATCH', `/api/drives/${d.id}`, { user_ids: [samId, kimId] });
+  const ka = await albums(kim);
+  assert.deepStrictEqual(Object.keys(ka).sort(), ['Oslo', 'Rome', 'Trips']);
+  assert.strictEqual(ka.Rome.count, 3);
+
+  // Switching to one album for the whole drive keeps the folder albums.
+  await admin.call('PATCH', `/api/drives/${d.id}`, { auto_album: 'drive' });
+  const kb = (await kim.get('/api/albums')).albums.filter((a) => /Trips/.test(a.description || ''));
+  assert.strictEqual(kb.length, 4);
+  assert.strictEqual(kb.filter((a) => a.name === 'Trips').map((a) => a.count).sort().join(','), '1,5');
+  assert.strictEqual((await admin.call('PATCH', `/api/drives/${d.id}`, { auto_album: 'bogus' })).body.auto_album, null);
+
+  // Removing the drive removes the albums it made.
+  await admin.call('DELETE', `/api/drives/${d.id}`);
+  assert.deepStrictEqual(await albums(kim), {});
+  assert.deepStrictEqual(await albums(sam), {});
+});
+
+test('search matches folders on a drive; HEIC files are reported as skipped', async () => {
+  await jpeg(path.join(ROOT, 'holiday', 'Lisbon', 'IMG_1.jpg'), '2023:06:01 10:00:00');
+  await jpeg(path.join(ROOT, 'holiday', 'Porto', 'IMG_2.jpg'), '2023:06:05 10:00:00');
+  fs.writeFileSync(path.join(ROOT, 'holiday', 'Porto', 'IMG_3.HEIC'), 'not really heic');
+  const d = await admin.post('/api/drives', { name: 'Holiday', path: path.join(ROOT, 'holiday'), user_ids: [samId], scan_interval_min: 0 });
+  const done = await waitForScan(admin, d.id);
+  assert.match(done.last_scan_status, /^ok: 2 items, 2 new, 1 HEIC skipped/);
+  const hits = (await sam.get('/api/photos?q=lisbon')).photos;
+  assert.deepStrictEqual(hits.map((p) => p.original_name), ['IMG_1.jpg']);
+  assert.strictEqual((await sam.get('/api/photos?q=porto%202023')).photos.length, 1);
+  await admin.call('DELETE', `/api/drives/${d.id}`);
+});
+
+test('uploads can be saved onto a drive that allows them', async () => {
+  fs.mkdirSync(path.join(ROOT, 'shared'), { recursive: true });
+  const d = await admin.post('/api/drives', { name: 'Shared', path: path.join(ROOT, 'shared'), user_ids: [samId], scan_interval_min: 0, auto_album: 'drive' });
+  await waitForScan(admin, d.id);
+  const pic = path.join(tmp, 'up.jpg');
+  await jpeg(pic, '2024:07:04 12:00:00', '#c33');
+  const form = (driveId, name = 'Party.jpg') => {
+    const fd = new FormData();
+    fd.append('driveId', String(driveId));
+    fd.append('files', new Blob([fs.readFileSync(pic)]), name);
+    return fd;
+  };
+  // Not allowed until an admin switches it on.
+  assert.strictEqual((await sam.call('POST', '/api/photos', form(d.id))).status, 403);
+  assert.strictEqual((await sam.get('/api/me/drives')).drives.find((x) => x.id === d.id).uploads, false);
+  await admin.call('PATCH', `/api/drives/${d.id}`, { allow_uploads: true });
+  assert.strictEqual((await sam.get('/api/me/drives')).drives.find((x) => x.id === d.id).uploads, true);
+  assert.strictEqual((await kim.call('POST', '/api/photos', form(d.id))).status, 403, 'no access to the drive');
+
+  const r = await sam.call('POST', '/api/photos', form(d.id));
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(r.body.results[0].status, 'added');
+  const onDisk = path.join(ROOT, 'shared', 'Picturd uploads', 'sam', '2024-07', 'Party.jpg');
+  assert.ok(fs.existsSync(onDisk), 'file written into the drive folder');
+  const p = r.body.results[0].photo;
+  assert.ok(p.read_only && p.source_id === d.id);
+  // Same file again: duplicate. Same name, different file: saved as "Party (2).jpg". Path tricks are flattened.
+  assert.strictEqual((await sam.call('POST', '/api/photos', form(d.id))).body.results[0].status, 'duplicate');
+  await jpeg(pic, '2024:07:04 13:00:00', '#3c3');
+  assert.strictEqual((await sam.call('POST', '/api/photos', form(d.id, '../../evil/Party.jpg'))).body.results[0].status, 'added');
+  assert.ok(fs.existsSync(path.join(ROOT, 'shared', 'Picturd uploads', 'sam', '2024-07', 'Party (2).jpg')));
+  assert.ok(!fs.existsSync(path.join(ROOT, 'evil')));
+  // A rescan finds the same files and keeps them; the drive's auto album has both.
+  await admin.post(`/api/drives/${d.id}/scan`);
+  const done = await waitForScan(admin, d.id);
+  assert.match(done.last_scan_status, /^ok: 2 items$/);
+  const album = (await sam.get('/api/albums')).albums.find((a) => a.name === 'Shared');
+  assert.strictEqual(album.count, 2);
+  // Nothing landed in sam's private library.
+  assert.strictEqual((await sam.get('/api/photos?source=uploads')).photos.length, 0);
+  await admin.call('DELETE', `/api/drives/${d.id}`);
+});
+
+test('a drive mounted read-only refuses uploads', async () => {
+  fs.mkdirSync(path.join(ROOT, 'locked'), { recursive: true });
+  const d = await admin.post('/api/drives', { name: 'Locked', path: path.join(ROOT, 'locked'), user_ids: [samId], scan_interval_min: 0, allow_uploads: true });
+  await waitForScan(admin, d.id);
+  // Like a :ro mount (chmod wouldn't stop root): writes to this folder fail.
+  const locked = path.join(ROOT, 'locked'), access = fs.accessSync;
+  fs.accessSync = (p, mode) => { if (p === locked && mode & fs.constants.W_OK) throw Object.assign(new Error('EROFS'), { code: 'EROFS' }); return access(p, mode); };
+  try {
+    assert.strictEqual((await admin.get('/api/drives')).drives.find((x) => x.id === d.id).writable, false);
+    assert.strictEqual((await sam.get('/api/me/drives')).drives.find((x) => x.id === d.id).uploads, false);
+    const fd = new FormData(); fd.append('driveId', String(d.id)); fd.append('files', new Blob([Buffer.from('x')]), 'a.jpg');
+    const r = await sam.call('POST', '/api/photos', fd);
+    assert.strictEqual(r.status, 403); assert.match(r.body.error, /read-only/);
+  } finally { fs.accessSync = access; }
+  await admin.call('DELETE', `/api/drives/${d.id}`);
 });

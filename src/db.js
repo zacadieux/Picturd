@@ -16,7 +16,7 @@ const db = new Database(path.join(DATA_DIR, 'picturd.db'));
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 6;
 
 const PHOTOS_TABLE = `
 CREATE TABLE photos (
@@ -173,9 +173,38 @@ function migrateV4() {
   })();
 }
 
+// v4 -> v5: drives can put their photos into albums automatically.
+// auto_albums remembers which album belongs to each (drive, user, folder) so rescans add to it,
+// and the newest photo already added, so photos someone removed from the album stay removed.
+function migrateV5() {
+  if (db.pragma('user_version', { simple: true }) >= 5) return;
+  db.transaction(() => {
+    db.exec(`
+      ALTER TABLE sources ADD COLUMN auto_album TEXT;     -- NULL | 'drive' | 'folders'
+      CREATE TABLE auto_albums (
+        source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        folder TEXT NOT NULL DEFAULT '',                  -- '' = whole drive; '.' = files at the drive's top level
+        album_id INTEGER REFERENCES albums(id) ON DELETE SET NULL,  -- NULL once the user deletes the album
+        last_photo_id INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (source_id, user_id, folder)
+      );
+    `);
+    db.pragma('user_version = 5');
+  })();
+}
+
 migrateV2();
 migrateV3();
 migrateV4();
+migrateV5();
+// v5 -> v6: drives an admin opens for uploads (the folder must also be mounted writable).
+if (db.pragma('user_version', { simple: true }) < 6) {
+  db.transaction(() => {
+    db.exec('ALTER TABLE sources ADD COLUMN allow_uploads INTEGER NOT NULL DEFAULT 0');
+    db.pragma('user_version = 6');
+  })();
+}
 // The timeline mixes uploads and drives, so it pages through all photos by date. Without this
 // index every page sorted the whole table (about 80 ms at 200k items; about 1 ms with it).
 db.exec('CREATE INDEX IF NOT EXISTS idx_photos_taken_all ON photos(taken_at DESC, id DESC)');

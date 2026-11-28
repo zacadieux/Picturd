@@ -94,14 +94,15 @@ async function runQueue() {
   } finally { running = false; }
 }
 
-async function* walk(root, dir = root, unreadable = []) {
+async function* walk(root, dir = root, unreadable = [], skipped = { heic: 0 }) {
   let entries;
   try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { unreadable.push(path.relative(root, dir)); return; }
   for (const e of entries) {
     if (e.name.startsWith('.') || e.name === '@eaDir' || e.name === '#recycle') continue; // hidden, Synology thumbnails, recycle bins
     const full = path.join(dir, e.name);
-    if (e.isDirectory()) yield* walk(root, full, unreadable);
+    if (e.isDirectory()) yield* walk(root, full, unreadable, skipped);
     else if (e.isFile() && isSupported(e.name)) yield full;
+    else if (e.isFile() && /\.(heic|heif)$/i.test(e.name)) skipped.heic++; // iPhone photos: not readable yet, but say so
   }
 }
 
@@ -109,7 +110,10 @@ async function scanSource(id, p) {
   const src = db.prepare('SELECT * FROM sources WHERE id = ?').get(id);
   if (!src) return;
   p.state = 'scanning';
-  const finish = (status) => db.prepare("UPDATE sources SET last_scan_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), last_scan_status = ? WHERE id = ?").run(status, id);
+  const finish = (status) => {
+    db.prepare("UPDATE sources SET last_scan_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), last_scan_status = ? WHERE id = ?").run(status, id);
+    try { syncAutoAlbums(id); } catch (e) { console.error(`Albums for drive ${id}:`, e.message); }
+  };
   if (!fs.existsSync(src.path)) return finish('error: folder not found (is the drive mounted?)');
 
   const known = new Map(db.prepare('SELECT id, rel_path, size, file_mtime, stored_name, source_id FROM photos WHERE source_id = ?').all(id).map((r) => [r.rel_path, r]));
@@ -117,8 +121,9 @@ async function scanSource(id, p) {
   const del = db.prepare('DELETE FROM photos WHERE id = ?');
 
   const unreadable = []; // folders we couldn't list: keep what's indexed under them
+  const skipped = { heic: 0 };
   const inflight = new Set();
-  for await (const full of walk(src.path, src.path, unreadable)) {
+  for await (const full of walk(src.path, src.path, unreadable, skipped)) {
     if (p.cancel) break;
     const rel = path.relative(src.path, full);
     seen.add(rel); // even if stat fails below, the file is there: don't drop it from the index
@@ -161,8 +166,48 @@ async function scanSource(id, p) {
     if (!seen.has(rel) && !underUnreadable(rel)) { del.run(row.id); removePhotoFiles(row); p.removed++; }
   }
   if (unreadable.length) { p.errors += unreadable.length; p.lastError = `could not open folder ${unreadable[0] || '(drive root)'}`; }
-  const parts = [`${p.found} items`, p.added && `${p.added} new`, p.updated && `${p.updated} updated`, p.removed && `${p.removed} removed`, p.errors && `${p.errors} failed`].filter(Boolean);
+  const parts = [`${p.found} items`, p.added && `${p.added} new`, p.updated && `${p.updated} updated`, p.removed && `${p.removed} removed`, p.errors && `${p.errors} failed`, skipped.heic && `${skipped.heic} HEIC skipped (not supported yet)`].filter(Boolean);
   finish(`${p.errors ? 'warning' : 'ok'}: ${parts.join(', ')}${p.lastError ? ` (last error: ${p.lastError})` : ''}`);
+}
+
+// Put a drive's photos into albums for everyone who can see it: one album for the whole drive,
+// or one per top-level folder. Only photos newer than the last sync are added, so anything a
+// person takes out of the album stays out, and an album they delete is not recreated.
+const AUTO_ALBUM_MODES = ['drive', 'folders'];
+function syncAutoAlbums(sourceId) {
+  const src = db.prepare('SELECT id, name, auto_album FROM sources WHERE id = ?').get(sourceId);
+  if (!src || !AUTO_ALBUM_MODES.includes(src.auto_album)) return;
+  const users = db.prepare('SELECT user_id FROM source_access WHERE source_id = ?').all(sourceId).map((r) => r.user_id);
+  if (!users.length) return;
+  const groups = new Map(); // folder key -> photo ids, oldest first
+  for (const r of db.prepare('SELECT id, rel_path FROM photos WHERE source_id = ? ORDER BY id').all(sourceId)) {
+    const rel = (r.rel_path || '').split(path.sep);
+    const key = src.auto_album === 'drive' ? '' : rel.length > 1 ? rel[0] : '.';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(r.id);
+  }
+  const getRow = db.prepare('SELECT album_id, last_photo_id FROM auto_albums WHERE source_id = ? AND user_id = ? AND folder = ?');
+  const newAlbum = db.prepare('INSERT INTO albums (user_id, name, description) VALUES (?, ?, ?)');
+  const newRow = db.prepare('INSERT INTO auto_albums (source_id, user_id, folder, album_id) VALUES (?, ?, ?, ?)');
+  const add = db.prepare('INSERT OR IGNORE INTO album_photos (album_id, photo_id) VALUES (?, ?)');
+  const mark = db.prepare('UPDATE auto_albums SET last_photo_id = ? WHERE source_id = ? AND user_id = ? AND folder = ?');
+  db.transaction(() => {
+    for (const uid of users) {
+      for (const [key, ids] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
+        let row = getRow.get(sourceId, uid, key);
+        if (!row) {
+          const name = key === '' || key === '.' ? src.name : key;
+          const album = newAlbum.run(uid, name.slice(0, 200), `Added automatically from the drive "${src.name}"`).lastInsertRowid;
+          newRow.run(sourceId, uid, key, album);
+          row = { album_id: album, last_photo_id: 0 };
+        }
+        if (row.album_id == null) continue; // they deleted it
+        let last = row.last_photo_id;
+        for (const id of ids) if (id > row.last_photo_id) { add.run(row.album_id, id); last = id; }
+        if (last !== row.last_photo_id) mark.run(last, sourceId, uid, key);
+      }
+    }
+  })();
 }
 
 // Rescan drives on their schedule. Checked every minute; a scan never overlaps itself.
@@ -176,4 +221,4 @@ function startScheduler() {
   setInterval(tick, 60e3).unref();
 }
 
-module.exports = { ROOTS, resolveDrivePath, listFolders, requestScan, scanStatus, cancelScan, startScheduler };
+module.exports = { ROOTS, resolveDrivePath, listFolders, requestScan, scanStatus, cancelScan, startScheduler, syncAutoAlbums, AUTO_ALBUM_MODES };

@@ -3,10 +3,11 @@ const fs = require('fs');
 const express = require('express');
 const multer = require('multer');
 const { db, DIRS } = require('./db');
-const { ingestFile, removePhotoFiles, derivativePath } = require('./ingest');
+const { ingestFile, ingestToDrive, removePhotoFiles, derivativePath } = require('./ingest');
 const drives = require('./drives');
 const { parseQuery } = require('./search');
 const auth = require('./auth');
+const { streamZip } = require('./zip');
 
 const PORT = +process.env.PORT || 3000;
 // Subquery: ids of enabled drives a user (bound parameter) can see.
@@ -179,11 +180,14 @@ app.delete('/api/users/:id', auth.requireAdmin, (req, res) => {
 
 // ---------- Drives ----------
 // Admins add folders (mounted drives) that Picturd indexes in place, and choose who can see each one.
+// Can Picturd write into this folder? Drives mounted with :ro can't take uploads.
+const writable = (dir) => { try { fs.accessSync(dir, fs.constants.W_OK); return true; } catch { return false; } };
 function driveInfo(src) {
   const counts = db.prepare(`SELECT COUNT(*) FILTER (WHERE media_type = 'image') AS photos, COUNT(*) FILTER (WHERE media_type = 'video') AS videos,
     IFNULL(SUM(size), 0) AS bytes FROM photos WHERE source_id = ?`).get(src.id);
   const user_ids = db.prepare('SELECT user_id FROM source_access WHERE source_id = ? ORDER BY user_id').all(src.id).map((r) => r.user_id);
-  return { ...src, enabled: !!src.enabled, ...counts, user_ids, online: fs.existsSync(src.path), scan: drives.scanStatus(src.id) };
+  const online = fs.existsSync(src.path);
+  return { ...src, enabled: !!src.enabled, allow_uploads: !!src.allow_uploads, ...counts, user_ids, online, writable: online && writable(src.path), scan: drives.scanStatus(src.id) };
 }
 function setDriveUsers(sourceId, userIds) {
   const valid = db.prepare('SELECT 1 FROM users WHERE id = ?');
@@ -193,13 +197,15 @@ function setDriveUsers(sourceId, userIds) {
     for (const uid of (userIds || []).map(Number)) if (valid.get(uid)) add.run(sourceId, uid);
   })();
 }
+const cleanAutoAlbum = (v) => (drives.AUTO_ALBUM_MODES.includes(v) ? v : null);
 const INTERVALS = [0, 15, 60, 360, 1440, 10080];
 const cleanInterval = (v, dflt) => (INTERVALS.includes(+v) ? +v : dflt);
 
 app.get('/api/me/drives', (req, res) => {
-  const rows = db.prepare(`SELECT s.id, s.name, (SELECT COUNT(*) FROM photos WHERE source_id = s.id) AS count
+  const rows = db.prepare(`SELECT s.id, s.name, s.path, s.allow_uploads, (SELECT COUNT(*) FROM photos WHERE source_id = s.id) AS count
     FROM sources s WHERE s.id IN (${ACCESSIBLE_SOURCES}) ORDER BY s.name`).all(req.user.id);
-  res.json({ drives: rows });
+  // uploads: this person can save new files onto the drive (switched on by an admin, and the folder is writable).
+  res.json({ drives: rows.map(({ path: p, allow_uploads, ...d }) => ({ ...d, uploads: !!allow_uploads && writable(p) })) });
 });
 app.get('/api/drives', auth.requireAdmin, (req, res) => {
   res.json({ roots: drives.ROOTS, drives: db.prepare('SELECT * FROM sources ORDER BY name').all().map(driveInfo) });
@@ -213,7 +219,8 @@ app.post('/api/drives', auth.requireAdmin, (req, res) => {
   const clash = db.prepare('SELECT name, path FROM sources').all().find((d) => real === d.path || real.startsWith(d.path + path.sep) || d.path.startsWith(real + path.sep));
   if (clash) return res.status(409).json({ error: `That folder overlaps the drive "${clash.name}" (${clash.path})` });
   const name = String(req.body.name || path.basename(real)).trim().slice(0, 80) || path.basename(real);
-  const info = db.prepare('INSERT INTO sources (name, path, scan_interval_min) VALUES (?, ?, ?)').run(name, real, cleanInterval(req.body.scan_interval_min, 360));
+  const info = db.prepare('INSERT INTO sources (name, path, scan_interval_min, auto_album, allow_uploads) VALUES (?, ?, ?, ?, ?)')
+    .run(name, real, cleanInterval(req.body.scan_interval_min, 360), cleanAutoAlbum(req.body.auto_album), req.body.allow_uploads === true ? 1 : 0);
   setDriveUsers(info.lastInsertRowid, req.body.user_ids);
   drives.requestScan(info.lastInsertRowid);
   res.json(driveInfo(db.prepare('SELECT * FROM sources WHERE id = ?').get(info.lastInsertRowid)));
@@ -224,8 +231,11 @@ app.patch('/api/drives/:id', auth.requireAdmin, (req, res) => {
   const b = req.body;
   if (typeof b.name === 'string' && b.name.trim()) db.prepare('UPDATE sources SET name = ? WHERE id = ?').run(b.name.trim().slice(0, 80), src.id);
   if (typeof b.enabled === 'boolean') db.prepare('UPDATE sources SET enabled = ? WHERE id = ?').run(b.enabled ? 1 : 0, src.id);
+  if (typeof b.allow_uploads === 'boolean') db.prepare('UPDATE sources SET allow_uploads = ? WHERE id = ?').run(b.allow_uploads ? 1 : 0, src.id);
   if (b.scan_interval_min !== undefined) db.prepare('UPDATE sources SET scan_interval_min = ? WHERE id = ?').run(cleanInterval(b.scan_interval_min, src.scan_interval_min), src.id);
+  if (b.auto_album !== undefined) db.prepare('UPDATE sources SET auto_album = ? WHERE id = ?').run(cleanAutoAlbum(b.auto_album), src.id);
   if (Array.isArray(b.user_ids)) setDriveUsers(src.id, b.user_ids);
+  if (b.auto_album !== undefined || Array.isArray(b.user_ids)) drives.syncAutoAlbums(src.id);
   res.json(driveInfo(db.prepare('SELECT * FROM sources WHERE id = ?').get(src.id)));
 });
 app.post('/api/drives/:id/scan', auth.requireAdmin, (req, res) => {
@@ -245,7 +255,11 @@ app.delete('/api/drives/:id', auth.requireAdmin, (req, res) => {
   if (drives.scanStatus(id)) return res.status(409).json({ error: 'Wait for the current scan to finish' });
   // Removes Picturd's index and thumbnails only. Files on the drive are never touched.
   const rows = db.prepare('SELECT stored_name, source_id FROM photos WHERE source_id = ?').all(id);
-  db.prepare('DELETE FROM sources WHERE id = ?').run(id);
+  db.transaction(() => {
+    // Albums the drive made itself would be left empty: remove them too.
+    db.prepare('DELETE FROM albums WHERE id IN (SELECT album_id FROM auto_albums WHERE source_id = ?)').run(id);
+    db.prepare('DELETE FROM sources WHERE id = ?').run(id);
+  })();
   rows.forEach(removePhotoFiles);
   fs.rmSync(path.join(DIRS.thumbs, `s${id}`), { recursive: true, force: true });
   fs.rmSync(path.join(DIRS.previews, `s${id}`), { recursive: true, force: true });
@@ -261,6 +275,7 @@ app.put('/api/users/:id/drives', auth.requireAdmin, (req, res) => {
     const add = db.prepare('INSERT OR IGNORE INTO source_access (source_id, user_id) VALUES (?, ?)');
     for (const sid of (req.body.source_ids || []).map(Number)) if (valid.get(sid)) add.run(sid, uid);
   })();
+  for (const { source_id } of db.prepare('SELECT source_id FROM source_access WHERE user_id = ?').all(uid)) drives.syncAutoAlbums(source_id);
   res.json({ source_ids: db.prepare('SELECT source_id FROM source_access WHERE user_id = ?').all(uid).map((r) => r.source_id) });
 });
 
@@ -293,9 +308,11 @@ const ownedIds = (req, ids, trashed = false) => {
 };
 const trashIds = db.transaction((ids) => { const st = db.prepare("UPDATE photos SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?"); ids.forEach((id) => st.run(id)); });
 const restoreIds = db.transaction((ids) => { const st = db.prepare('UPDATE photos SET deleted_at = NULL WHERE id = ?'); ids.forEach((id) => st.run(id)); });
+// One transaction for the rows (emptying a big trash was one disk sync per item), then the files.
 function purgeIds(ids) {
   const get = db.prepare('SELECT * FROM photos WHERE id = ?'), del = db.prepare('DELETE FROM photos WHERE id = ?');
-  for (const id of ids) { const p = get.get(id); if (!p) continue; del.run(id); removePhotoFiles(p); }
+  const gone = db.transaction(() => ids.map((id) => get.get(id)).filter(Boolean).map((p) => (del.run(p.id), p)))();
+  gone.forEach(removePhotoFiles);
 }
 // Empty items that have sat in the trash longer than TRASH_DAYS.
 function purgeExpiredTrash() {
@@ -313,11 +330,21 @@ const setFavorite = db.transaction((uid, ids, on) => {
 app.post('/api/photos', upload.array('files', 500), async (req, res) => {
   const results = [];
   const mtimes = [].concat(req.body?.lastModified || []);
+  // driveId: save onto that drive's folder instead of the private library.
+  let source = null;
+  if (req.body?.driveId) {
+    source = db.prepare(`SELECT * FROM sources WHERE id = ? AND allow_uploads = 1 AND id IN (${ACCESSIBLE_SOURCES})`).get(+req.body.driveId, req.user.id);
+    const why = !source ? "You can't upload to that drive" : !writable(source.path) ? `The drive "${source.name}" is mounted read-only, so it can't take uploads` : null;
+    if (why) { (req.files || []).forEach((f) => fs.rmSync(f.path, { force: true })); return res.status(403).json({ error: why }); }
+  }
   for (const [i, f] of (req.files || []).entries()) {
     const name = Buffer.from(f.originalname, 'latin1').toString('utf8');
-    const r = await ingestFile(f.path, name, { userId: req.user.id, move: true, mtime: +mtimes[i] || undefined });
+    const mtime = +mtimes[i] || undefined;
+    const r = source ? await ingestToDrive(f.path, name, { source, username: req.user.username, mtime })
+      : await ingestFile(f.path, name, { userId: req.user.id, move: true, mtime });
     results.push({ status: r.status, name: r.name, error: r.error, photo: publicPhoto(r.photo) });
   }
+  if (source && results.some((r) => r.status === 'added')) drives.syncAutoAlbums(source.id);
   const album = req.body?.albumId && ownAlbum(req, req.body.albumId);
   if (album) {
     const add = db.prepare('INSERT OR IGNORE INTO album_photos (album_id, photo_id) VALUES (?, ?)');
@@ -429,6 +456,43 @@ app.get('/api/timeline', (req, res) => {
   res.json({ months: rows, total: rows.reduce((s, r) => s + r.count, 0) });
 });
 
+// ---------- Zip downloads ----------
+// Many items at once: the originals, streamed as one zip (stored, not recompressed).
+const MAX_ZIP_ITEMS = 20000;
+function originalPath(p) {
+  if (!p.source_id) return path.join(DIRS.originals, p.stored_name);
+  const src = db.prepare('SELECT path FROM sources WHERE id = ?').get(p.source_id);
+  return src ? path.join(src.path, p.rel_path) : null;
+}
+async function sendZip(res, rows, filename) {
+  res.set({ 'Content-Type': 'application/zip', 'Cache-Control': 'no-store' });
+  res.attachment(filename);
+  // taken_at is a naive local time: parse it as local so the zip shows the same clock time.
+  const entries = rows.map((p) => ({ name: p.original_name || `item-${p.id}`, file: originalPath(p) || '', date: new Date(p.taken_at) }));
+  try { await streamZip(res, entries); res.end(); }
+  catch (e) { if (!/client went away/.test(e.message)) console.error('Zip download failed:', e.message); res.destroy(); }
+}
+const zipName = (name) => `${String(name).replace(/[\\/:]/g, '-').replace(/[*?"<>|\x00-\x1f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Picturd'}.zip`;
+// ids come from a form post (so the browser shows its own download progress) or JSON.
+app.post('/api/photos/zip', express.urlencoded({ extended: false, limit: '2mb' }), async (req, res) => {
+  const ids = [...new Set(String(req.body.ids || '').split(',').concat(Array.isArray(req.body.ids) ? req.body.ids : []).map(Number).filter(Boolean))];
+  if (!ids.length) return res.status(400).json({ error: 'No items chosen' });
+  if (ids.length > MAX_ZIP_ITEMS) return res.status(400).json({ error: `At most ${MAX_ZIP_ITEMS.toLocaleString('en-US')} items per download` });
+  const st = db.prepare(`SELECT p.* FROM photos p WHERE p.id = ? AND ${LIVE}`);
+  const rows = ids.map((id) => st.get(id, req.user.id, req.user.id)).filter(Boolean)
+    .sort((a, b) => (a.taken_at < b.taken_at ? -1 : a.taken_at > b.taken_at ? 1 : a.id - b.id));
+  if (!rows.length) return res.status(404).json({ error: 'Not found' });
+  await sendZip(res, rows, zipName(`Picturd ${rows.length} ${rows.length === 1 ? 'item' : 'items'}`));
+});
+app.get('/api/albums/:id/zip', async (req, res) => {
+  const a = ownAlbum(req, req.params.id);
+  if (!a) return res.status(404).json({ error: 'Not found' });
+  const rows = db.prepare(`SELECT p.* FROM photos p JOIN album_photos ap ON ap.photo_id = p.id AND ap.album_id = ? WHERE ${LIVE} ORDER BY p.taken_at, p.id LIMIT ${MAX_ZIP_ITEMS}`)
+    .all(a.id, req.user.id, req.user.id);
+  if (!rows.length) return res.status(404).json({ error: 'This album is empty' });
+  await sendZip(res, rows, zipName(a.name));
+});
+
 // ---------- Media ----------
 const mediaCache = { maxAge: '30d', headers: { 'Cache-Control': 'private, max-age=2592000, immutable' } };
 function sendMedia(kind) {
@@ -438,11 +502,8 @@ function sendMedia(kind) {
     if (kind === 'original') {
       if (req.query.download) res.attachment(p.original_name);
       res.type(p.mime || 'application/octet-stream');
-      let file = path.join(DIRS.originals, p.stored_name);
-      if (p.source_id) {
-        const src = db.prepare('SELECT path FROM sources WHERE id = ?').get(p.source_id);
-        file = path.join(src.path, p.rel_path);
-      }
+      const file = originalPath(p);
+      if (!file) return res.status(404).end();
       // sendFile supports Range requests, which video seeking needs.
       return res.sendFile(file, { ...mediaCache, dotfiles: 'allow' }, (err) => { if (err && !res.headersSent) res.status(404).end(); });
     }

@@ -250,7 +250,7 @@ async function route() {
   if (parts[0] === 'trash') return renderTrash();
   if (parts[0] === 'drive' && parts[1]) {
     const d = (state.myDrives || []).find((x) => x.id === +parts[1]);
-    return renderMediaView({ source: parts[1] }, { title: d?.name || 'Drive', sub: 'Drive · read-only', emptyTitle: 'Nothing here yet', emptyText: 'This drive has no photos or videos indexed yet. If it was just added, the first scan may still be running.' });
+    return renderMediaView({ source: parts[1] }, { title: d?.name || 'Drive', sub: d?.uploads ? 'Drive · uploads go into its "Picturd uploads" folder' : 'Drive · read-only', emptyTitle: 'Nothing here yet', emptyText: 'This drive has no photos or videos indexed yet. If it was just added, the first scan may still be running.' });
   }
   if (parts[0] === 'favorites') return renderMediaView({ favorite: '1' }, { title: 'Favorites', emptyTitle: 'No favorites yet', emptyText: 'Tap the heart on any photo or video to keep it here.' });
   if (parts[0] === 'videos') return renderMediaView({ type: 'video' }, { title: 'Videos', emptyTitle: 'No videos yet', emptyText: 'Upload MP4, MOV, WebM or MKV files and they will show up here and in your timeline.', upload: true });
@@ -469,6 +469,18 @@ $('#selRemove').onclick = async () => {
   toast(`Removed ${ids.length} from ${state.album.name}`);
   route();
 };
+// Download originals: one item directly, several as a zip. A real form post lets the
+// browser stream the zip to disk with its own progress bar, however big it gets.
+function downloadItems(ids) {
+  if (!ids.length) return;
+  if (ids.length === 1) { const a = document.createElement('a'); a.href = `/media/original/${ids[0]}?download=1`; a.click(); return; }
+  const f = document.createElement('form');
+  f.method = 'POST'; f.action = '/api/photos/zip'; f.hidden = true;
+  f.innerHTML = `<input type="hidden" name="ids" value="${ids.join(',')}">`;
+  document.body.append(f); f.submit(); f.remove();
+  toast(`Preparing a zip of ${plural(ids.length, 'item')}. It downloads as it's made.`);
+}
+$('#selDownload').onclick = () => downloadItems([...state.selected]);
 $('#selDelete').onclick = async () => {
   const ids = [...state.selected];
   if (state.trashMode) {
@@ -502,7 +514,7 @@ async function trashItems(ids, after = () => { route(); }) {
 function setTrashMode(on) {
   state.trashMode = on;
   document.body.classList.toggle('trash-mode', on);
-  $('#selFav').hidden = $('#selAlbum').hidden = on;
+  $('#selFav').hidden = $('#selAlbum').hidden = $('#selDownload').hidden = on;
   $('#selRestore').hidden = !on;
   $('#selDelete').textContent = on ? 'Delete forever' : 'Delete';
 }
@@ -554,7 +566,7 @@ async function renderAlbum(id) {
   $('#selRemove').hidden = false;
   const head = `<h1 id="albumTitle" title="Click to rename" style="cursor:text">${esc(album.name)}</h1>
     <div class="sub">${plural(album.count, 'item')}${album.first_taken ? ' · ' + rangeLabel(album.first_taken, album.last_taken) : ''}</div>
-    <div class="actions"><button class="btn" id="albumAdd">${ICON.plus}Upload to album</button><button class="btn ghost" id="albumDel">Delete album</button></div>`;
+    <div class="actions"><button class="btn" id="albumAdd">${ICON.plus}Upload to album</button>${album.count ? `<a class="btn ghost" id="albumZip" href="/api/albums/${album.id}/zip" download>Download</a>` : ''}<button class="btn ghost" id="albumDel">Delete album</button></div>`;
   await renderMediaView({ album: id }, { head, sub: ' ', emptyTitle: 'This album is empty', emptyText: 'Select items in your timeline and choose "Add to album", or drop files here to upload straight into this album.' });
   $('#subline')?.remove();
   $('#albumTitle').onclick = async () => {
@@ -855,6 +867,8 @@ async function addUserModal() {
 
 // ---------- Drives (admin) ----------
 const INTERVAL_LABELS = [[0, 'Manual only'], [15, 'Every 15 minutes'], [60, 'Every hour'], [360, 'Every 6 hours'], [1440, 'Daily'], [10080, 'Weekly']];
+const AUTO_ALBUM_LABELS = [['', "Don't add to albums"], ['drive', 'One album for the whole drive'], ['folders', 'One album per top-level folder']];
+const AUTO_ALBUM_HINTS = { '': 'Photos still show in Photos and under the drive in the sidebar.', drive: 'Everyone who can see the drive gets an album named after it. New files join it after each scan.', folders: 'Each top-level folder becomes its own album, for everyone who can see the drive. New files join after each scan.' };
 const intervalLabel = (m) => (INTERVAL_LABELS.find(([v]) => v === m) || [0, `Every ${m} min`])[1];
 function timeAgo(iso) {
   if (!iso) return 'never';
@@ -890,7 +904,7 @@ async function renderDrives() {
             </div></div>
           <div class="drive-meta"><span><i class="dot ${dot}"></i>${busy ? 'Scanning' : !d.enabled ? 'Disabled' : d.online ? 'Online' : 'Offline'}</span>
             <span>${plural(d.photos, 'photo')} · ${plural(d.videos, 'video')} · ${fmtSize(d.bytes)}</span>
-            <span>Rescan: ${intervalLabel(d.scan_interval_min)}</span><span>Last scan: ${timeAgo(d.last_scan_at)}</span></div>
+            <span>Rescan: ${intervalLabel(d.scan_interval_min)}</span>${d.auto_album ? `<span>Albums: ${d.auto_album === 'drive' ? 'one for the drive' : 'one per folder'}</span>` : ''}${d.allow_uploads ? `<span${d.online && !d.writable ? ' style="color:var(--danger)" title="Mounted read-only: remove :ro in the stack"' : ''}>Uploads: ${d.online && !d.writable ? 'read-only mount' : 'on'}</span>` : ''}<span>Last scan: ${timeAgo(d.last_scan_at)}</span></div>
           ${state_ ? `<div class="drive-status ${busy ? '' : 'warn'}">${state_}</div>` : d.last_scan_status ? `<div class="drive-status ${statusClass(d.last_scan_status)}">${esc(d.last_scan_status.replace(/^(ok|stopped): /, ''))}</div>` : ''}
           <div class="chips"><span class="muted small" style="margin-right:4px">Access:</span>${d.user_ids.length ? d.user_ids.map((id) => userById.get(id)).filter(Boolean).map((u) => `<span class="chip-user">${avatarHtml(u)}${esc(u.display_name)}</span>`).join('') : '<span class="muted small">Nobody yet</span>'}</div>
         </div>`;
@@ -920,6 +934,10 @@ async function driveModal(d, users, roots) {
     ${d ? `<div class="field"><span>Folder</span><code class="muted small">${esc(d.path)}</code></div>` : `<div class="field"><span>Folder</span></div><div class="picker" id="picker"></div>`}
     <label class="field"><span>Name</span><input name="name" maxlength="80" value="${esc(d?.name || '')}" placeholder="e.g. Family photos" required></label>
     <label class="field"><span>Rescan</span><select name="interval">${INTERVAL_LABELS.map(([v, l]) => `<option value="${v}" ${(d ? d.scan_interval_min : 360) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label class="field"><span>Albums</span><select name="auto_album">${AUTO_ALBUM_LABELS.map(([v, l]) => `<option value="${v}" ${(d?.auto_album || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <p class="hint" id="autoAlbumHint">${AUTO_ALBUM_HINTS[d?.auto_album || '']}</p>
+    <label class="check-field" style="margin-bottom:4px"><input type="checkbox" name="allow_uploads" ${d?.allow_uploads ? 'checked' : ''}> Allow uploads to this drive</label>
+    <p class="hint" style="margin:0 0 14px 28px">${d && d.online && !d.writable ? `<span style="color:var(--danger)">This folder is mounted read-only, so uploads will fail.</span> In the stack, remove <code>:ro</code> from its line under <code>volumes:</code> and update the stack.` : 'People who can see the drive can upload into its "Picturd uploads" folder. The folder must not be mounted read-only (<code>:ro</code>).'}</p>
     <div class="field"><span>Who can see it</span></div>
     <div class="checks">${users.map((u) => `<label><input type="checkbox" name="user" value="${u.id}" ${d ? (d.user_ids.includes(u.id) ? 'checked' : '') : 'checked'}>${avatarHtml(u)}<span>${esc(u.display_name)} <small class="muted">@${esc(u.username)}</small></span></label>`).join('')}</div>
     ${d ? `<label class="check-field"><input type="checkbox" name="enabled" ${d.enabled ? 'checked' : ''}> Enabled (uncheck to hide it from everyone and stop scanning)</label>` : ''}
@@ -929,6 +947,11 @@ async function driveModal(d, users, roots) {
   const form = $('form', body), err = $('.form-error', body);
   const showErr = (m) => { err.textContent = m; err.hidden = false; };
   $('[data-cancel]', body).onclick = closeModal;
+  form.auto_album.onchange = () => {
+    let h = AUTO_ALBUM_HINTS[form.auto_album.value];
+    if (d && d.auto_album && form.auto_album.value !== d.auto_album) h += ' Albums it already made are kept.';
+    $('#autoAlbumHint', body).textContent = h;
+  };
 
   // Folder picker: breadcrumbs, the folders inside, and the folder that will be added.
   async function browse(p) {
@@ -978,12 +1001,12 @@ async function driveModal(d, users, roots) {
   const remove = $('[data-remove]', body);
   if (remove) remove.onclick = async () => {
     closeModal();
-    if (!(await confirmModal(`Remove "${d.name}"?`, `Picturd forgets the ${plural(d.photos + d.videos, 'item')} it indexed and deletes their thumbnails. Favorites and album entries for them go too. The files on the drive are not touched.`, 'Remove drive'))) return;
+    if (!(await confirmModal(`Remove "${d.name}"?`, `Picturd forgets the ${plural(d.photos + d.videos, 'item')} it indexed and deletes their thumbnails. Favorites and album entries for them go too${d.auto_album ? ', along with the albums the drive made' : ''}. The files on the drive are not touched.`, 'Remove drive'))) return;
     try { await api(`/api/drives/${d.id}`, { method: 'DELETE' }); toast('Drive removed'); renderDrives(); loadDriveNav(); } catch (ex) { toast(ex.message); }
   };
   form.onsubmit = async (e) => {
     e.preventDefault();
-    const body_ = { name: form.name.value, scan_interval_min: +form.interval.value, user_ids: $$('input[name=user]:checked', form).map((c) => +c.value) };
+    const body_ = { name: form.name.value, scan_interval_min: +form.interval.value, auto_album: form.auto_album.value || null, allow_uploads: form.allow_uploads.checked, user_ids: $$('input[name=user]:checked', form).map((c) => +c.value) };
     try {
       if (d) await api(`/api/drives/${d.id}`, { method: 'PATCH', body: { ...body_, enabled: form.enabled.checked } });
       else {
@@ -1067,7 +1090,12 @@ function closeViewer(fromRoute) {
   if (!fromRoute && history.state?.viewer) history.back();
   if (vDirty && !fromRoute) { vDirty = false; route(); }
 }
-window.addEventListener('popstate', () => { if (!viewer.hidden) { viewer.hidden = true; stopVideo(); document.body.style.overflow = ''; if (vDirty) { vDirty = false; route(); } } });
+// Back button (or swipe back on a phone) closes the viewer. Stop the slideshow too, or it keeps running hidden.
+window.addEventListener('popstate', () => {
+  if (viewer.hidden) return;
+  const dirty = vDirty; closeViewer(true);
+  if (dirty) { vDirty = false; route(); }
+});
 
 function showItem() {
   const p = state.photos[vIndex]; if (!p) return;
@@ -1342,10 +1370,32 @@ window.addEventListener('drop', (e) => {
 });
 
 const ACCEPT = /\.(jpe?g|png|webp|gif|tiff?|avif|mp4|m4v|mov|webm|mkv|avi|3gp|mpe?g)$/i;
+// Where an upload goes: the private library, or a drive that takes uploads. Only asked when there is a choice.
+function chooseUploadTarget(count) {
+  const targets = (state.myDrives || []).filter((d) => d.uploads);
+  if (!targets.length) return Promise.resolve('');
+  const here = parseHash().path.match(/^\/drive\/(\d+)/)?.[1];
+  const last = localStorage.getItem('picturd.uploadTo') || '';
+  const pick = targets.some((d) => String(d.id) === here) ? here : targets.some((d) => String(d.id) === last) ? last : '';
+  return new Promise((resolve) => {
+    const body = $('#modalBody');
+    const opt = (v, title, sub, icon) => `<label class="target"><input type="radio" name="to" value="${v}" ${v === pick ? 'checked' : ''}>${icon}<span><b>${esc(title)}</b><small>${sub}</small></span></label>`;
+    body.innerHTML = `<h2>Upload ${plural(count, 'file')} to…</h2><form><div class="targets">
+      ${opt('', 'My library', 'Private to you. You can delete them later.', ICON.img)}
+      ${targets.map((d) => opt(String(d.id), d.name, `Saved on the drive in <code>Picturd uploads/${esc(state.user.username)}</code>. Everyone who can see the drive sees them.`, ICON.drive)).join('')}
+      </div><div class="row"><button class="btn ghost" type="button" data-cancel>Cancel</button><button class="btn primary">Upload</button></div></form>`;
+    openModal(); $('.btn.primary', body).focus();
+    $('form', body).onsubmit = (e) => { e.preventDefault(); const v = $('input[name=to]:checked', body)?.value || ''; localStorage.setItem('picturd.uploadTo', v); closeModal(); resolve(v); };
+    $('[data-cancel]', body).onclick = () => { closeModal(); resolve(null); };
+    modalEscape = () => { closeModal(); resolve(null); };
+  });
+}
 async function uploadFiles(files) {
   const ok = files.filter((f) => ACCEPT.test(f.name));
   const skipped = files.length - ok.length;
   if (!ok.length) return toast(skipped ? 'Those files aren\'t supported. Picturd takes JPEG, PNG, WebP, GIF, TIFF, AVIF, MP4, MOV, WebM and MKV.' : 'No files');
+  const driveId = await chooseUploadTarget(ok.length);
+  if (driveId == null) return;
   const albumId = state.album?.id;
   const box = $('#uploads'); box.hidden = false;
   const total = ok.reduce((s, f) => s + f.size, 0) || 1;
@@ -1367,6 +1417,7 @@ async function uploadFiles(files) {
   for (const batch of batches) {
     const fd = new FormData();
     if (albumId) fd.append('albumId', albumId);
+    if (driveId) fd.append('driveId', driveId);
     batch.forEach((f) => fd.append('lastModified', f.lastModified));
     batch.forEach((f) => fd.append('files', f, f.name));
     const batchSize = batch.reduce((s, f) => s + f.size, 0), base = sent;
@@ -1383,7 +1434,7 @@ async function uploadFiles(files) {
   current = '';
   render(counts.error ? 'Upload finished with errors' : 'Upload complete');
   if (!counts.error) setTimeout(() => (box.hidden = true), 5000);
-  loadStats();
+  if (driveId) loadDriveNav(); else loadStats();
   if (!state.selected.size && viewer.hidden && !/^#\/settings/.test(location.hash)) route();
 }
 function xhrUpload(fd, onProgress) {
