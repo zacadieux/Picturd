@@ -205,3 +205,51 @@ test('disabling hides a drive; removing it deletes only the index', async () => 
   assert.ok(fs.existsSync(path.join(ROOT, 'family', 'clip.mp4')), 'files on the drive are untouched');
   assert.equal(fs.existsSync(path.join(process.env.DATA_DIR, 'thumbs', `s${family}`)), false);
 });
+
+test('a drive can fill albums automatically: per folder, kept in sync, and removals stick', async () => {
+  await jpeg(path.join(ROOT, 'trips', 'Rome', 'a.jpg'), '2021:05:01 10:00:00');
+  await jpeg(path.join(ROOT, 'trips', 'Rome', 'day2', 'b.jpg'), '2021:05:02 10:00:00', '#a84');
+  await jpeg(path.join(ROOT, 'trips', 'Oslo', 'c.jpg'), '2022:02:01 10:00:00', '#4a8');
+  await jpeg(path.join(ROOT, 'trips', 'loose.jpg'), '2022:03:01 10:00:00', '#888');
+  const d = await admin.post('/api/drives', { name: 'Trips', path: path.join(ROOT, 'trips'), user_ids: [samId], auto_album: 'folders', scan_interval_min: 0 });
+  assert.strictEqual(d.auto_album, 'folders');
+  await waitForScan(admin, d.id);
+  const albums = async (c) => Object.fromEntries((await c.get('/api/albums')).albums.filter((a) => /Trips/.test(a.description || '')).map((a) => [a.name, a]));
+  let sa = await albums(sam);
+  assert.deepStrictEqual(Object.keys(sa).sort(), ['Oslo', 'Rome', 'Trips']);
+  assert.strictEqual(sa.Rome.count, 2); // sub-folders are included
+  assert.strictEqual(sa.Trips.count, 1); // files at the top level go in an album named after the drive
+  assert.deepStrictEqual(await albums(kim), {}); // no access, no albums
+
+  // Removing a photo from the album sticks across rescans; new files join.
+  const rome = (await sam.get(`/api/photos?album=${sa.Rome.id}`)).photos;
+  const r = await sam.call('POST', `/api/albums/${sa.Rome.id}/photos/remove`, { photoIds: [rome[0].id] });
+  assert.strictEqual(r.status, 200);
+  await jpeg(path.join(ROOT, 'trips', 'Rome', 'c.jpg'), '2021:05:03 10:00:00', '#a48');
+  await admin.post(`/api/drives/${d.id}/scan`); await waitForScan(admin, d.id);
+  sa = await albums(sam);
+  assert.strictEqual(sa.Rome.count, 2); // 2 - 1 removed + 1 new
+
+  // A deleted album is not recreated.
+  await sam.call('DELETE', `/api/albums/${sa.Oslo.id}`);
+  await admin.post(`/api/drives/${d.id}/scan`); await waitForScan(admin, d.id);
+  assert.ok(!(await albums(sam)).Oslo);
+
+  // Someone given access later gets their own albums right away.
+  await admin.call('PATCH', `/api/drives/${d.id}`, { user_ids: [samId, kimId] });
+  const ka = await albums(kim);
+  assert.deepStrictEqual(Object.keys(ka).sort(), ['Oslo', 'Rome', 'Trips']);
+  assert.strictEqual(ka.Rome.count, 3);
+
+  // Switching to one album for the whole drive keeps the folder albums.
+  await admin.call('PATCH', `/api/drives/${d.id}`, { auto_album: 'drive' });
+  const kb = (await kim.get('/api/albums')).albums.filter((a) => /Trips/.test(a.description || ''));
+  assert.strictEqual(kb.length, 4);
+  assert.strictEqual(kb.filter((a) => a.name === 'Trips').map((a) => a.count).sort().join(','), '1,5');
+  assert.strictEqual((await admin.call('PATCH', `/api/drives/${d.id}`, { auto_album: 'bogus' })).body.auto_album, null);
+
+  // Removing the drive removes the albums it made.
+  await admin.call('DELETE', `/api/drives/${d.id}`);
+  assert.deepStrictEqual(await albums(kim), {});
+  assert.deepStrictEqual(await albums(sam), {});
+});

@@ -855,6 +855,8 @@ async function addUserModal() {
 
 // ---------- Drives (admin) ----------
 const INTERVAL_LABELS = [[0, 'Manual only'], [15, 'Every 15 minutes'], [60, 'Every hour'], [360, 'Every 6 hours'], [1440, 'Daily'], [10080, 'Weekly']];
+const AUTO_ALBUM_LABELS = [['', "Don't add to albums"], ['drive', 'One album for the whole drive'], ['folders', 'One album per top-level folder']];
+const AUTO_ALBUM_HINTS = { '': 'Photos still show in Photos and under the drive in the sidebar.', drive: 'Everyone who can see the drive gets an album named after it. New files join it after each scan.', folders: 'Each top-level folder becomes its own album, for everyone who can see the drive. New files join after each scan.' };
 const intervalLabel = (m) => (INTERVAL_LABELS.find(([v]) => v === m) || [0, `Every ${m} min`])[1];
 function timeAgo(iso) {
   if (!iso) return 'never';
@@ -890,7 +892,7 @@ async function renderDrives() {
             </div></div>
           <div class="drive-meta"><span><i class="dot ${dot}"></i>${busy ? 'Scanning' : !d.enabled ? 'Disabled' : d.online ? 'Online' : 'Offline'}</span>
             <span>${plural(d.photos, 'photo')} · ${plural(d.videos, 'video')} · ${fmtSize(d.bytes)}</span>
-            <span>Rescan: ${intervalLabel(d.scan_interval_min)}</span><span>Last scan: ${timeAgo(d.last_scan_at)}</span></div>
+            <span>Rescan: ${intervalLabel(d.scan_interval_min)}</span>${d.auto_album ? `<span>Albums: ${d.auto_album === 'drive' ? 'one for the drive' : 'one per folder'}</span>` : ''}<span>Last scan: ${timeAgo(d.last_scan_at)}</span></div>
           ${state_ ? `<div class="drive-status ${busy ? '' : 'warn'}">${state_}</div>` : d.last_scan_status ? `<div class="drive-status ${statusClass(d.last_scan_status)}">${esc(d.last_scan_status.replace(/^(ok|stopped): /, ''))}</div>` : ''}
           <div class="chips"><span class="muted small" style="margin-right:4px">Access:</span>${d.user_ids.length ? d.user_ids.map((id) => userById.get(id)).filter(Boolean).map((u) => `<span class="chip-user">${avatarHtml(u)}${esc(u.display_name)}</span>`).join('') : '<span class="muted small">Nobody yet</span>'}</div>
         </div>`;
@@ -920,6 +922,8 @@ async function driveModal(d, users, roots) {
     ${d ? `<div class="field"><span>Folder</span><code class="muted small">${esc(d.path)}</code></div>` : `<div class="field"><span>Folder</span></div><div class="picker" id="picker"></div>`}
     <label class="field"><span>Name</span><input name="name" maxlength="80" value="${esc(d?.name || '')}" placeholder="e.g. Family photos" required></label>
     <label class="field"><span>Rescan</span><select name="interval">${INTERVAL_LABELS.map(([v, l]) => `<option value="${v}" ${(d ? d.scan_interval_min : 360) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label class="field"><span>Albums</span><select name="auto_album">${AUTO_ALBUM_LABELS.map(([v, l]) => `<option value="${v}" ${(d?.auto_album || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <p class="hint" id="autoAlbumHint">${AUTO_ALBUM_HINTS[d?.auto_album || '']}</p>
     <div class="field"><span>Who can see it</span></div>
     <div class="checks">${users.map((u) => `<label><input type="checkbox" name="user" value="${u.id}" ${d ? (d.user_ids.includes(u.id) ? 'checked' : '') : 'checked'}>${avatarHtml(u)}<span>${esc(u.display_name)} <small class="muted">@${esc(u.username)}</small></span></label>`).join('')}</div>
     ${d ? `<label class="check-field"><input type="checkbox" name="enabled" ${d.enabled ? 'checked' : ''}> Enabled (uncheck to hide it from everyone and stop scanning)</label>` : ''}
@@ -929,6 +933,11 @@ async function driveModal(d, users, roots) {
   const form = $('form', body), err = $('.form-error', body);
   const showErr = (m) => { err.textContent = m; err.hidden = false; };
   $('[data-cancel]', body).onclick = closeModal;
+  form.auto_album.onchange = () => {
+    let h = AUTO_ALBUM_HINTS[form.auto_album.value];
+    if (d && d.auto_album && form.auto_album.value !== d.auto_album) h += ' Albums it already made are kept.';
+    $('#autoAlbumHint', body).textContent = h;
+  };
 
   // Folder picker: breadcrumbs, the folders inside, and the folder that will be added.
   async function browse(p) {
@@ -978,12 +987,12 @@ async function driveModal(d, users, roots) {
   const remove = $('[data-remove]', body);
   if (remove) remove.onclick = async () => {
     closeModal();
-    if (!(await confirmModal(`Remove "${d.name}"?`, `Picturd forgets the ${plural(d.photos + d.videos, 'item')} it indexed and deletes their thumbnails. Favorites and album entries for them go too. The files on the drive are not touched.`, 'Remove drive'))) return;
+    if (!(await confirmModal(`Remove "${d.name}"?`, `Picturd forgets the ${plural(d.photos + d.videos, 'item')} it indexed and deletes their thumbnails. Favorites and album entries for them go too${d.auto_album ? ', along with the albums the drive made' : ''}. The files on the drive are not touched.`, 'Remove drive'))) return;
     try { await api(`/api/drives/${d.id}`, { method: 'DELETE' }); toast('Drive removed'); renderDrives(); loadDriveNav(); } catch (ex) { toast(ex.message); }
   };
   form.onsubmit = async (e) => {
     e.preventDefault();
-    const body_ = { name: form.name.value, scan_interval_min: +form.interval.value, user_ids: $$('input[name=user]:checked', form).map((c) => +c.value) };
+    const body_ = { name: form.name.value, scan_interval_min: +form.interval.value, auto_album: form.auto_album.value || null, user_ids: $$('input[name=user]:checked', form).map((c) => +c.value) };
     try {
       if (d) await api(`/api/drives/${d.id}`, { method: 'PATCH', body: { ...body_, enabled: form.enabled.checked } });
       else {

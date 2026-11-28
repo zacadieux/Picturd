@@ -193,6 +193,7 @@ function setDriveUsers(sourceId, userIds) {
     for (const uid of (userIds || []).map(Number)) if (valid.get(uid)) add.run(sourceId, uid);
   })();
 }
+const cleanAutoAlbum = (v) => (drives.AUTO_ALBUM_MODES.includes(v) ? v : null);
 const INTERVALS = [0, 15, 60, 360, 1440, 10080];
 const cleanInterval = (v, dflt) => (INTERVALS.includes(+v) ? +v : dflt);
 
@@ -213,7 +214,8 @@ app.post('/api/drives', auth.requireAdmin, (req, res) => {
   const clash = db.prepare('SELECT name, path FROM sources').all().find((d) => real === d.path || real.startsWith(d.path + path.sep) || d.path.startsWith(real + path.sep));
   if (clash) return res.status(409).json({ error: `That folder overlaps the drive "${clash.name}" (${clash.path})` });
   const name = String(req.body.name || path.basename(real)).trim().slice(0, 80) || path.basename(real);
-  const info = db.prepare('INSERT INTO sources (name, path, scan_interval_min) VALUES (?, ?, ?)').run(name, real, cleanInterval(req.body.scan_interval_min, 360));
+  const info = db.prepare('INSERT INTO sources (name, path, scan_interval_min, auto_album) VALUES (?, ?, ?, ?)')
+    .run(name, real, cleanInterval(req.body.scan_interval_min, 360), cleanAutoAlbum(req.body.auto_album));
   setDriveUsers(info.lastInsertRowid, req.body.user_ids);
   drives.requestScan(info.lastInsertRowid);
   res.json(driveInfo(db.prepare('SELECT * FROM sources WHERE id = ?').get(info.lastInsertRowid)));
@@ -225,7 +227,9 @@ app.patch('/api/drives/:id', auth.requireAdmin, (req, res) => {
   if (typeof b.name === 'string' && b.name.trim()) db.prepare('UPDATE sources SET name = ? WHERE id = ?').run(b.name.trim().slice(0, 80), src.id);
   if (typeof b.enabled === 'boolean') db.prepare('UPDATE sources SET enabled = ? WHERE id = ?').run(b.enabled ? 1 : 0, src.id);
   if (b.scan_interval_min !== undefined) db.prepare('UPDATE sources SET scan_interval_min = ? WHERE id = ?').run(cleanInterval(b.scan_interval_min, src.scan_interval_min), src.id);
+  if (b.auto_album !== undefined) db.prepare('UPDATE sources SET auto_album = ? WHERE id = ?').run(cleanAutoAlbum(b.auto_album), src.id);
   if (Array.isArray(b.user_ids)) setDriveUsers(src.id, b.user_ids);
+  if (b.auto_album !== undefined || Array.isArray(b.user_ids)) drives.syncAutoAlbums(src.id);
   res.json(driveInfo(db.prepare('SELECT * FROM sources WHERE id = ?').get(src.id)));
 });
 app.post('/api/drives/:id/scan', auth.requireAdmin, (req, res) => {
@@ -245,7 +249,11 @@ app.delete('/api/drives/:id', auth.requireAdmin, (req, res) => {
   if (drives.scanStatus(id)) return res.status(409).json({ error: 'Wait for the current scan to finish' });
   // Removes Picturd's index and thumbnails only. Files on the drive are never touched.
   const rows = db.prepare('SELECT stored_name, source_id FROM photos WHERE source_id = ?').all(id);
-  db.prepare('DELETE FROM sources WHERE id = ?').run(id);
+  db.transaction(() => {
+    // Albums the drive made itself would be left empty: remove them too.
+    db.prepare('DELETE FROM albums WHERE id IN (SELECT album_id FROM auto_albums WHERE source_id = ?)').run(id);
+    db.prepare('DELETE FROM sources WHERE id = ?').run(id);
+  })();
   rows.forEach(removePhotoFiles);
   fs.rmSync(path.join(DIRS.thumbs, `s${id}`), { recursive: true, force: true });
   fs.rmSync(path.join(DIRS.previews, `s${id}`), { recursive: true, force: true });
@@ -261,6 +269,7 @@ app.put('/api/users/:id/drives', auth.requireAdmin, (req, res) => {
     const add = db.prepare('INSERT OR IGNORE INTO source_access (source_id, user_id) VALUES (?, ?)');
     for (const sid of (req.body.source_ids || []).map(Number)) if (valid.get(sid)) add.run(sid, uid);
   })();
+  for (const { source_id } of db.prepare('SELECT source_id FROM source_access WHERE user_id = ?').all(uid)) drives.syncAutoAlbums(source_id);
   res.json({ source_ids: db.prepare('SELECT source_id FROM source_access WHERE user_id = ?').all(uid).map((r) => r.source_id) });
 });
 

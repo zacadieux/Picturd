@@ -6,7 +6,7 @@ A small, self-hosted photo and video gallery for a household or a group of frien
 
 ## Features
 
-- **Drives**: admins add folders that already hold photos and videos, such as a NAS share, USB disk or old backup, and choose which users can see each one. Picturd indexes them in place, without copying, and rescans on a schedule (manual, 15 minutes to weekly) to pick up new, changed and deleted files. Drive items are read-only, and favorites stay per person.
+- **Drives**: admins add folders that already hold photos and videos, such as a NAS share, USB disk or old backup, and choose which users can see each one. Picturd indexes them in place, without copying, and rescans on a schedule (manual, 15 minutes to weekly) to pick up new, changed and deleted files. Drive items are read-only, and favorites stay per person. A drive can also fill albums by itself: one album for the whole drive, or one per top-level folder, for everyone who can see it. New files join after each scan; photos someone takes out of an album stay out, and an album they delete is not recreated.
 - **Accounts with private libraries.** The first person to open Picturd creates the admin account. Admins add, remove and reset other accounts under **Settings → Users**. Each person only ever sees their own photos, videos and albums.
 - **Settings**: one place with sections for Profile (name, avatar color), Appearance (theme and thumbnail size), Library (start page, whether drive items show in the timeline, video autoplay, ask before deleting), and Sign-in & devices (change password, see where you're signed in, sign out other devices). Admins also get Users, Drives and a Server overview (version, disk space, configuration). Settings are saved to the account, so they follow you between devices.
 - **Trash with undo**: deleting moves items to the Trash, with an Undo button on the confirmation. Restore or delete forever from the Trash page. Items are removed for good after 30 days (`TRASH_DAYS`).
@@ -125,7 +125,7 @@ All endpoints except `/api/auth/*` and `/healthz` need a signed-in session, and 
 | `GET` / `POST` | `/api/users` | admin only |
 | `PATCH` / `DELETE` | `/api/users/:id` | admin only: `is_admin`, `password`, `display_name` |
 | `PUT` | `/api/users/:id/drives` | admin only: `{ source_ids }`, the drives this user can see |
-| `GET` / `POST` | `/api/drives` | admin only: `{ name, path, scan_interval_min, user_ids }` |
+| `GET` / `POST` | `/api/drives` | admin only: `{ name, path, scan_interval_min, user_ids, auto_album }` where `auto_album` is `null`, `"drive"` or `"folders"` |
 | `PATCH` / `DELETE` | `/api/drives/:id` | admin only. DELETE removes the index and thumbnails, never the files |
 | `POST` | `/api/drives/:id/scan` | admin only: rescan now |
 | `GET` | `/api/drives/folders?path=` | admin only: folder picker inside `PICTURD_DRIVES_ROOT` |
