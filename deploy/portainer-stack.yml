@@ -1,9 +1,9 @@
-# Picturd stack for Portainer (Stacks > Add stack > Web editor).
-# First import the image: Images > Import > picturd-0.2.0-<amd64|arm64>.tar.gz
+# Picturd stack for Portainer: Stacks > Add stack > Web editor (paste this),
+# or Stacks > Add stack > Repository (https://github.com/zacadieux/Picturd, compose path deploy/portainer-stack.yml).
+# The image is published by GitHub Actions for amd64 and arm64; Portainer pulls the right one.
 services:
   picturd:
-    image: picturd:0.2.0
-    pull_policy: never          # the image is imported locally, not pulled from a registry
+    image: ghcr.io/zacadieux/picturd:${PICTURD_TAG:-latest}
     container_name: picturd
     restart: unless-stopped
     ports:

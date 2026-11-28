@@ -21,7 +21,7 @@ for pair in amd64:x64 arm64:arm64; do
   chmod 755 "$CTX/ff/ffmpeg" "$CTX/ff/ffprobe"
   echo "== $PLATFORM: app and node_modules"
   cp -r "$ROOT/src" "$ROOT/public" "$ROOT/package.json" "$ROOT/package-lock.json" "$CTX/app/"
-  (cd "$CTX/app" && npm_config_arch=$CPU npm_config_platform=linux npm ci --omit=dev --os=linux --cpu=$CPU --libc=glibc --silent)
+  (cd "$CTX/app" && npm_config_arch=$CPU npm_config_platform=linux npm ci --omit=dev --ignore-scripts --os=linux --cpu=$CPU --libc=glibc --silent)
   rm "$CTX/app/package-lock.json"
   echo "== $PLATFORM: image"
   docker build --platform "linux/$PLATFORM" --build-arg BASE="${BASE:-node:22-bookworm-slim}" -f "$ROOT/deploy/Dockerfile.prebuilt" -t "picturd:$VERSION-$PLATFORM" "$CTX"

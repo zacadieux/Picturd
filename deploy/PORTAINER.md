@@ -1,44 +1,57 @@
 # Deploying Picturd with Portainer
 
-You need two files: the image for your server's CPU and the stack file.
+Every push to `main` builds a Picturd image for amd64 and arm64 with GitHub Actions, and publishes it at:
 
-| File | Use it for |
-| --- | --- |
-| `picturd-0.2.0-amd64.tar.gz` | Most PCs, NAS boxes and VPSs (Intel or AMD, `uname -m` shows `x86_64`) |
-| `picturd-0.2.0-arm64.tar.gz` | Raspberry Pi 4/5 on a 64-bit OS, Ampere or Graviton servers, and other ARM machines (`uname -m` shows `aarch64`) |
-| `portainer-stack.yml` | The stack definition |
-
-The image includes Node.js, ffmpeg and ffprobe, so photos and videos work without anything else on the host.
-
-## 1. Import the image
-
-1. In Portainer, open your environment and go to **Images**.
-2. Click **Import**, choose the `.tar.gz` file for your CPU, and click **Upload**.
-3. When it finishes, `picturd:0.2.0` appears in the image list.
-
-If the upload stalls on a big file, copy it to the server and load it there instead:
-
-```bash
-docker load -i picturd-0.2.0-amd64.tar.gz
+```
+ghcr.io/zacadieux/picturd:latest
 ```
 
-## 2. Create the stack
+Portainer pulls the image straight from there and picks the right architecture for your server. The image includes ffmpeg, so photos and videos both work without anything else installed on the host.
 
-1. Go to **Stacks** and click **Add stack**.
-2. Name it `picturd`.
-3. Choose **Web editor** and paste in the contents of `portainer-stack.yml`.
-4. Optionally, under **Environment variables**, add:
-   - `PICTURD_PORT`: the host port. The default is `3000`.
-   - `TZ`: your timezone, for example `America/New_York`.
-   - `TRUST_PROXY`: `1` if you put it behind a reverse proxy.
-   - `MAX_UPLOAD_MB`: the largest single upload. The default is `4096`.
-5. Click **Deploy the stack**.
+## Option A: stack from the Git repository (recommended)
 
-The container shows as **healthy** after about 10 seconds.
+Portainer keeps the stack file in sync with GitHub.
 
-## 3. First sign-in
+1. In Portainer, go to **Stacks** and click **Add stack**.
+2. Name it `picturd` and choose **Repository**.
+3. Fill in:
+   - **Repository URL**: `https://github.com/zacadieux/Picturd`
+   - **Repository reference**: `refs/heads/main`
+   - **Compose path**: `deploy/portainer-stack.yml`
+4. Optionally, turn on **GitOps updates**, so stack file changes on GitHub are applied automatically. Turn on **Re-pull image** too, so Portainer also picks up new images.
+5. Optionally, add environment variables (see below).
+6. Click **Deploy the stack**.
+
+## Option B: paste the stack
+
+1. Go to **Stacks**, click **Add stack**, and choose **Web editor**.
+2. Paste the contents of [`portainer-stack.yml`](portainer-stack.yml).
+3. Click **Deploy the stack**.
+
+## Environment variables
+
+All of these are optional.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `PICTURD_TAG` | `latest` | Image tag. Pin a release such as `0.2.0`, or follow `latest` |
+| `PICTURD_PORT` | `3000` | Port on the host |
+| `TZ` | `UTC` | Your timezone, for example `America/New_York` |
+| `TRUST_PROXY` | empty | Set to `1` behind a reverse proxy |
+| `MAX_UPLOAD_MB` | `4096` | Largest single upload |
+
+## First sign-in
 
 Open `http://<your-server>:3000`. The first account you create becomes the admin. Add accounts for everyone else under **Manage users** in the account menu.
+
+## Updating
+
+- **Following `latest`**: open the stack, click **Update the stack**, and tick **Re-pull image and redeploy**. With GitOps updates and Re-pull image turned on, Portainer does this for you.
+- **Pinned tag**: change `PICTURD_TAG` to the new version and update the stack.
+
+Your data volume is kept. Database upgrades run automatically when the container starts.
+
+Release tags come from Git tags. Pushing `v0.3.0` publishes `ghcr.io/zacadieux/picturd:0.3.0` and `:0.3`.
 
 ## Where your data lives
 
@@ -64,22 +77,7 @@ node src/import.js --user <username> /import
 - Allow large request bodies so video uploads aren't cut off. In Nginx Proxy Manager, open the proxy host, go to **Advanced**, and add `client_max_body_size 0;`.
 - Serve it over HTTPS.
 
-## Updating
+## Troubleshooting
 
-1. Import the new image under **Images**, as in step 1.
-2. Change the `image:` tag in the stack if the version changed.
-3. Click **Update the stack**.
-
-Your data volume is kept. Database upgrades run automatically when the container starts.
-
-## Building the images yourself
-
-From the source folder, on any machine with Docker and Node.js:
-
-```bash
-deploy/build-images.sh dist
-```
-
-If Docker Hub rate-limits the base image pull, set `BASE=mirror.gcr.io/library/node:22-bookworm-slim` first.
-
-You can also skip the import step: build the regular image with `docker compose build` on the server, then use that image name in the stack.
+- **`pull access denied` or `unauthorized` from ghcr.io**: the package is private. On GitHub, go to your profile, then **Packages**, then **picturd**, then **Package settings**. Set the visibility to **Public**. To keep it private instead, add a registry in Portainer (**Registries**, **Add registry**, **Custom**). Use URL `ghcr.io`, your GitHub username, and a personal access token with the `read:packages` scope.
+- **No server with internet access, or you want an offline copy**: `deploy/build-images.sh dist` builds importable `.tar.gz` images for both architectures. Import one under **Images**, then **Import**, and set `image: picturd:0.2.0` in the stack.
