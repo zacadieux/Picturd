@@ -139,7 +139,7 @@ async function readMedia(srcPath, originalName, fileDate) {
     const camera = [exif.Make, exif.Model].filter(Boolean).join(' ').trim() || null;
     return {
       media_type: 'image',
-      mime: `image/${meta.format}`,
+      mime: ext === '.avif' ? 'image/avif' : meta.format === 'jpeg' || meta.format === 'jpg' ? 'image/jpeg' : `image/${meta.format}`,
       width: rotated ? meta.height : meta.width,
       height: rotated ? meta.width : meta.height,
       duration: null, video_codec: null,

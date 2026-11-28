@@ -16,6 +16,10 @@ const MAX_UPLOAD_MB = +process.env.MAX_UPLOAD_MB || 4096;
 const app = express();
 app.disable('x-powered-by');
 if (process.env.TRUST_PROXY) app.set('trust proxy', /^\d+$/.test(process.env.TRUST_PROXY) ? +process.env.TRUST_PROXY : process.env.TRUST_PROXY);
+app.use((req, res, next) => {
+  res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "frame-ancestors 'none'", 'Referrer-Policy': 'same-origin' });
+  next();
+});
 app.use(express.json({ limit: '1mb' }));
 app.use((req, res, next) => { req.body ??= {}; next(); });
 app.use(auth.sameOrigin);
@@ -61,7 +65,8 @@ app.post('/api/auth/setup', (req, res) => {
 
 app.post('/api/auth/login', auth.loginLimiter, (req, res) => {
   const u = db.prepare('SELECT * FROM users WHERE username = ?').get(String(req.body.username || '').trim());
-  if (!u || !auth.verifyPassword(String(req.body.password || ''), u.password_hash)) {
+  const ok = auth.verifyPassword(String(req.body.password || ''), u?.password_hash); // always hashes, even for unknown names
+  if (!u || !ok) {
     req.countAttempt();
     return res.status(401).json({ error: 'Wrong username or password' });
   }
@@ -98,6 +103,7 @@ app.patch('/api/me', (req, res) => {
     if (!auth.verifyPassword(String(b.current_password || ''), req.user.password_hash)) return res.status(400).json({ error: 'Current password is wrong' });
     if (String(b.new_password).length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters' });
     db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(auth.hashPassword(b.new_password), id);
+    auth.destroyOtherSessions(req, id); // sign out other devices, keep this one
   }
   const u = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
   res.json({ ...auth.publicUser(u), stats: userStats(id) });
@@ -230,7 +236,8 @@ const upload = multer({ dest: DIRS.tmp, limits: { fileSize: MAX_UPLOAD_MB * 1024
 function publicPhoto(p) {
   if (!p) return p;
   const { sha256, stored_name, user_id, file_mtime, fav, favorite, ...rest } = p;
-  return { ...rest, favorite: !!(fav ?? favorite), read_only: !!p.source_id };
+  // v changes whenever the file does (drive rescans), so cached thumbnails refresh.
+  return { ...rest, favorite: !!(fav ?? favorite), read_only: !!p.source_id, v: sha256 ? sha256.slice(0, 10) : undefined };
 }
 // A user sees their own uploads plus everything on drives they've been given access to.
 const VISIBLE = `(p.user_id = ? OR p.source_id IN (${ACCESSIBLE_SOURCES}))`;
@@ -381,12 +388,17 @@ app.get('/media/preview/:id', sendMedia('preview'));
 app.get('/media/original/:id', sendMedia('original'));
 
 // ---------- Albums ----------
+// Counts, dates and covers only include items the owner can still see: if they lose access to a
+// drive, its items drop out of their albums (and come back if access is restored).
+const VISIBLE_TO_OWNER = (alias) => `(${alias}.user_id = a.user_id OR ${alias}.source_id IN (SELECT sa.source_id FROM source_access sa
+  JOIN sources s2 ON s2.id = sa.source_id WHERE sa.user_id = a.user_id AND s2.enabled = 1))`;
 const albumSelect = `
-  SELECT a.*, COUNT(ap.photo_id) AS count,
-    COALESCE(a.cover_photo_id, (SELECT ap2.photo_id FROM album_photos ap2 JOIN photos p2 ON p2.id = ap2.photo_id
-      WHERE ap2.album_id = a.id ORDER BY p2.taken_at DESC LIMIT 1)) AS cover_id,
+  SELECT a.*, COUNT(p.id) AS count,
+    COALESCE((SELECT p3.id FROM photos p3 WHERE p3.id = a.cover_photo_id AND ${VISIBLE_TO_OWNER('p3')}),
+      (SELECT ap2.photo_id FROM album_photos ap2 JOIN photos p2 ON p2.id = ap2.photo_id
+      WHERE ap2.album_id = a.id AND ${VISIBLE_TO_OWNER('p2')} ORDER BY p2.taken_at DESC LIMIT 1)) AS cover_id,
     MIN(p.taken_at) AS first_taken, MAX(p.taken_at) AS last_taken
-  FROM albums a LEFT JOIN album_photos ap ON ap.album_id = a.id LEFT JOIN photos p ON p.id = ap.photo_id`;
+  FROM albums a LEFT JOIN album_photos ap ON ap.album_id = a.id LEFT JOIN photos p ON p.id = ap.photo_id AND ${VISIBLE_TO_OWNER('p')}`;
 const getAlbum = (req, id) => db.prepare(`${albumSelect} WHERE a.id = ? AND a.user_id = ? GROUP BY a.id`).get(+id, req.user.id);
 
 app.get('/api/albums', (req, res) => {
@@ -448,11 +460,23 @@ app.use((err, req, res, next) => {
 });
 
 for (const f of fs.readdirSync(DIRS.tmp)) fs.rmSync(path.join(DIRS.tmp, f), { force: true, recursive: true });
-db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(new Date().toISOString());
+auth.pruneSessions();
 
 if (require.main === module) {
-  app.listen(PORT, () => console.log(`Picturd listening on http://0.0.0.0:${PORT} (data: ${DIRS.root}, drives under: ${drives.ROOTS.join(', ')})`));
+  const server = app.listen(PORT, () => console.log(`Picturd listening on http://0.0.0.0:${PORT} (data: ${DIRS.root}, drives under: ${drives.ROOTS.join(', ')})`));
   drives.startScheduler();
+  setInterval(auth.pruneSessions, 6 * 3600e3).unref();
+  // Docker sends SIGTERM on stop/update. Node as PID 1 ignores it by default, so the container
+  // waited 10 s and was killed mid-write. Stop accepting requests, close the database, exit.
+  const shutdown = (sig) => {
+    console.log(`${sig} received, shutting down`);
+    const done = () => { if (db.open) db.close(); process.exit(0); };
+    server.close(done);
+    server.closeIdleConnections?.();
+    setTimeout(done, 5000).unref();
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
 }
 
 module.exports = app;

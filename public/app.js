@@ -320,7 +320,7 @@ function tileEl(p) {
   const r = p.width && p.height ? Math.max(0.5, Math.min(2.6, p.width / p.height)) : 1;
   el.style.setProperty('--r', r.toFixed(3));
   const badges = [p.favorite ? `<span class="fav">${ICON.heart}</span>` : '', p.read_only ? `<span class="drv" title="On drive: ${esc(p.source_name || '')}">${ICON.drive}</span>` : '', p.media_type === 'video' ? `<span class="dur">${ICON.play}${fmtDur(p.duration)}</span>` : ''].join('');
-  el.innerHTML = `<img loading="lazy" decoding="async" alt="${esc(p.original_name)}" src="/media/thumb/${p.id}" onload="this.classList.add('loaded')" onerror="this.classList.add('loaded')">
+  el.innerHTML = `<img loading="lazy" decoding="async" alt="${esc(p.original_name)}" src="/media/thumb/${p.id}?v=${p.v || ''}" onload="this.classList.add('loaded')" onerror="this.classList.add('loaded')">
     <button class="check" aria-label="Select">${ICON.check}</button>${badges ? `<div class="badges">${badges}</div>` : ''}`;
   return el;
 }
@@ -828,13 +828,13 @@ function showItem() {
   stopVideo();
   if (isVideo) {
     vImg.hidden = true; vVideo.hidden = false;
-    vVideo.poster = `/media/preview/${p.id}`;
-    vVideo.src = `/media/original/${p.id}`;
+    vVideo.poster = `/media/preview/${p.id}?v=${p.v || ''}`;
+    vVideo.src = `/media/original/${p.id}?v=${p.v || ''}`;
     vVideo.play().catch(() => {});
   } else {
     vVideo.hidden = true; vImg.hidden = false;
-    vImg.src = `/media/thumb/${p.id}`; // instant low-res, then the sharp preview
-    const hi = new Image(); hi.src = `/media/preview/${p.id}`;
+    vImg.src = `/media/thumb/${p.id}?v=${p.v || ''}`; // instant low-res, then the sharp preview
+    const hi = new Image(); hi.src = `/media/preview/${p.id}?v=${p.v || ''}`;
     hi.onload = () => { if (state.photos[vIndex]?.id === p.id) vImg.src = hi.src; };
   }
   $('#vTitle').textContent = p.original_name;
@@ -845,7 +845,7 @@ function showItem() {
   $('#vDownload').href = $('#vUnsupportedDl').href = `/media/original/${p.id}?download=1`;
   $('#vPrev').disabled = vIndex === 0;
   $('#vNext').disabled = vIndex === state.photos.length - 1 && !state.next;
-  [vIndex - 1, vIndex + 1].forEach((i) => { const n = state.photos[i]; if (n) new Image().src = `/media/preview/${n.id}`; });
+  [vIndex - 1, vIndex + 1].forEach((i) => { const n = state.photos[i]; if (n) new Image().src = `/media/preview/${n.id}?v=${n.v || ''}`; });
   if (vIndex > state.photos.length - 10 && state.next) loadMore();
   if (!$('#vInfoPanel').hidden) renderInfo(p);
   view.querySelector(`.tile[data-id="${p.id}"]`)?.scrollIntoView({ block: 'nearest' });
