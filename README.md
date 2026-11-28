@@ -21,6 +21,8 @@ A small, self-hosted photo and video gallery for a household or a group of frien
 - **Full-screen viewer** with arrow keys or swipe, zoom and pan (double-click, scroll wheel, pinch, or Z; zooming in loads the full-resolution original), a slideshow (S), an info panel, favorite, download original, add to album, delete, and controls that fade away while you watch.
 - **Search** by date, filename, camera, lens, drive folder or type: `2023`, `june 2024`, `2024-06-15`, `IMG_42`, `rome` (matches a drive folder named Rome), `videos`. There is also a from/to date range filter.
 - **Multi-select**: click the circle on an item, Shift-click for a range, or select a whole day at once.
+- **Shared albums**: share an album with other people on the server, as **Can view** or **Can add**. They find it under Albums → Shared with you, can browse, open and download it, and with Can add they upload or add their own photos and take out what they added. Shared photos don't show up in their own timeline. Leaving an album, or being removed from it, takes out what that person added.
+- **Duplicates**: a Duplicates page finds exact copies of the same file and photos that look the same (resized, re-saved or lightly edited), across your library and the drives you can see. Each set suggests the copy to keep (the largest, preferring one on a drive); you can pick another, move the rest to the trash, or mark a set as not duplicates. **Remove all exact copies** cleans up in one go, with Undo. Uploads also say when a file is already on a drive. Items indexed before this version are checked in the background.
 - **Download as zip**: select any number of items and click **Download**, or use **Download** on an album, to get the originals in one zip. It streams as it's made, without temp files, so large downloads (ZIP64 past 4 GB) start right away.
 - **Keyboard shortcuts**: `/` search, `u` upload, `← →` navigate, `Space` play or pause, `i` info, `f` favorite, `?` show all.
 - Works on phones.
@@ -60,6 +62,7 @@ To back up, copy the `data` folder (stop the container first, or use `sqlite3 pi
 | --- | --- | --- |
 | `PICTURD_PORT` | `3000` | Port on the host |
 | `MAX_UPLOAD_MB` | `4096` | Largest single file accepted |
+| `DUPLICATE_SIMILARITY` | `4` | How alike two photos must be to count as look-alikes: bits that may differ out of 64 (0 to 12). Lower is stricter |
 | `SCAN_CONCURRENCY` | `3` | Files a drive scan indexes at once (1 to 8). Lower it on a slow NAS or a small CPU |
 | `TRASH_DAYS` | `30` | Days deleted items stay in the trash before they're removed for good |
 | `TZ` | `UTC` | Timezone used for file dates when an item has no capture date |
@@ -134,6 +137,11 @@ All endpoints except `/api/auth/*` and `/healthz` need a signed-in session, and 
 | `POST` | `/api/photos` | multipart `files[]`, optional `albumId`, `driveId` (save onto a drive that allows uploads), `lastModified[]` |
 | `GET` | `/api/photos` | `q`, `from`, `to`, `album`, `favorite=1`, `type=image\|video`, `source=<drive id>\|uploads`, `limit`, `before` (cursor) |
 | `GET` / `PATCH` / `DELETE` | `/api/photos/:id` | PATCH accepts `favorite`, `taken_at` |
+| `GET` | `/api/duplicates` | sets of exact copies and look-alikes: `{ groups: [{ key, kind, keep, removable, photos }], exact, similar, checking }` |
+| `GET` / `PUT` | `/api/albums/:id/shares` | members of an album; PUT (owner only) `{ shares: [{ user_id, can_add }] }` replaces them |
+| `POST` | `/api/albums/:id/leave` | leave an album shared with you |
+| `GET` | `/api/people` | everyone else on the server, for sharing |
+| `POST` | `/api/duplicates/dismiss` | `{ key }`: not duplicates, hide this set |
 | `POST` | `/api/photos/zip` | form or JSON `ids` (comma-separated): the originals as one zip, streamed |
 | `GET` | `/api/albums/:id/zip` | a whole album as one zip |
 | `POST` | `/api/photos/bulk` | `{ ids, action: delete \| favorite \| unfavorite }` |

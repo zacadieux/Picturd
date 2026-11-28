@@ -5,6 +5,7 @@ const { execFile, spawn } = require('child_process');
 const sharp = require('sharp');
 const exifr = require('exifr');
 const { db, DIRS } = require('./db');
+const { quickHash, lookHash } = require('./fingerprint');
 
 const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.tif', '.tiff', '.avif']);
 const VIDEO_EXT = new Set(['.mp4', '.m4v', '.mov', '.webm', '.mkv', '.avi', '.3gp', '.mpg', '.mpeg']);
@@ -120,9 +121,9 @@ async function writeDerivatives(input, storedName) {
 
 const insertStmt = db.prepare(`
   INSERT INTO photos (user_id, source_id, rel_path, file_mtime, media_type, stored_name, original_name, mime, size, width, height, duration, video_codec,
-    taken_at, taken_at_source, camera, lens, iso, aperture, exposure, focal_length, latitude, longitude, sha256)
+    taken_at, taken_at_source, camera, lens, iso, aperture, exposure, focal_length, latitude, longitude, sha256, qhash, phash)
   VALUES (@user_id, @source_id, @rel_path, @file_mtime, @media_type, @stored_name, @original_name, @mime, @size, @width, @height, @duration, @video_codec,
-    @taken_at, @taken_at_source, @camera, @lens, @iso, @aperture, @exposure, @focal_length, @latitude, @longitude, @sha256)
+    @taken_at, @taken_at_source, @camera, @lens, @iso, @aperture, @exposure, @focal_length, @latitude, @longitude, @sha256, @qhash, @phash)
 `);
 
 /** Read capture date, dimensions and camera/video details from a file. */
@@ -168,6 +169,12 @@ async function readMedia(srcPath, originalName, fileDate) {
   };
 }
 
+// Duplicate fingerprints for a freshly indexed item. A failure here never blocks indexing.
+async function fingerprints(file, storedName) {
+  const [qhash, phash] = await Promise.all([quickHash(file).catch(() => null), lookHash(derivativePath('thumb', storedName)).catch(() => null)]);
+  return { qhash, phash };
+}
+
 async function buildDerivatives(srcPath, row, storedName) {
   if (row.media_type === 'image') return writeDerivatives(srcPath, storedName);
   const at = row.duration > 2 ? Math.min(1, row.duration / 10) : 0;
@@ -200,6 +207,7 @@ async function ingestFile(srcPath, originalName, { userId, move = false, mtime }
     const dest = path.join(DIRS.originals, storedName);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     await buildDerivatives(srcPath, row, storedName);
+    Object.assign(row, await fingerprints(srcPath, storedName));
     if (move) {
       try { fs.renameSync(srcPath, dest); } catch { fs.copyFileSync(srcPath, dest); fs.rmSync(srcPath, { force: true }); }
     } else fs.copyFileSync(srcPath, dest);
@@ -224,7 +232,7 @@ async function indexDriveFile(sourceId, root, relPath, stat, existingId = null) 
   const storedName = `s${sourceId}/${key.slice(0, 2)}/${key.slice(2, 22)}${path.extname(relPath).toLowerCase()}`;
   const row = await readMedia(full, path.basename(relPath), stat.mtime);
   await buildDerivatives(full, row, storedName);
-  Object.assign(row, {
+  Object.assign(row, await fingerprints(full, storedName), {
     user_id: null, source_id: sourceId, rel_path: relPath, file_mtime: stat.mtimeMs,
     stored_name: storedName, original_name: path.basename(relPath), size: stat.size,
     sha256: crypto.createHash('sha256').update(`${sourceId}:${relPath}:${stat.size}:${stat.mtimeMs}`).digest('hex'),

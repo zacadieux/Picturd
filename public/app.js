@@ -257,6 +257,7 @@ async function route() {
   if (parts[0] === 'users' || parts[0] === 'drives') return (location.hash = `#/settings/${parts[0]}`);
   if (parts[0] === 'settings') return renderSettings(parts[1] || 'profile');
   if (parts[0] === 'trash') return renderTrash();
+  if (parts[0] === 'duplicates') return renderDuplicates();
   if (parts[0] === 'drive' && parts[1]) {
     const d = (state.myDrives || []).find((x) => x.id === +parts[1]);
     return renderMediaView({ source: parts[1] }, { title: d?.name || 'Drive', sub: d?.uploads ? 'Drive · uploads go into its "Picturd uploads" folder' : 'Drive · read-only', emptyTitle: 'Nothing here yet', emptyText: 'This drive has no photos or videos indexed yet. If it was just added, the first scan may still be running.' });
@@ -474,8 +475,8 @@ $('#selFav').onclick = async () => {
 $('#selAlbum').onclick = () => pickAlbum([...state.selected], clearSelection);
 $('#selRemove').onclick = async () => {
   const ids = [...state.selected];
-  await api(`/api/albums/${state.album.id}/photos/remove`, { method: 'POST', body: { photoIds: ids } });
-  toast(`Removed ${ids.length} from ${state.album.name}`);
+  const r = await api(`/api/albums/${state.album.id}/photos/remove`, { method: 'POST', body: { photoIds: ids } });
+  toast(r.count < ids.length ? `Took ${r.count} out of ${state.album.name}. You can only take out what you added.` : `Took ${r.count} out of ${state.album.name}`);
   route();
 };
 // Download originals: one item directly, several as a zip. A real form post lets the
@@ -546,6 +547,72 @@ async function renderTrash() {
   };
 }
 
+// ---------- Duplicates ----------
+// Exact copies and look-alikes, a group per card. The suggested copy to keep is first; "Keep
+// this" picks another. Only your own uploads can go to the trash; drive copies stay on the drive.
+async function renderDuplicates() {
+  const token = (state.route = Symbol()); state.photos = []; state.byId.clear(); state.next = null;
+  let d;
+  try { d = await api('/api/duplicates'); } catch (e) { view.innerHTML = `<div class="empty"><h2>Couldn't load duplicates</h2><p>${esc(e.message)}</p></div>`; return; }
+  if (token !== state.route) return;
+  const groups = d.groups;
+  groups.forEach((g) => g.photos.forEach((p) => { state.photos.push(p); state.byId.set(p.id, p); }));
+  const where = (p) => (p.source_id ? `${ICON.drive}<span>${esc(p.source_name || 'Drive')}${p.rel_path && p.rel_path.includes('/') ? ` · ${esc(p.rel_path.slice(0, p.rel_path.lastIndexOf('/')))}` : ''}</span>` : `${ICON.img}<span>My library</span>`);
+  const card = (g) => {
+    const keep = g.keep;
+    const others = g.photos.filter((p) => p.id !== keep && p.mine).length;
+    const drives = g.photos.filter((p) => p.id !== keep && !p.mine).length;
+    return `<section class="dupe-group" data-key="${g.key}">
+      <div class="dupe-head"><span class="pill ${g.kind}">${g.kind === 'exact' ? 'Exact copies' : 'Look alike'}</span>
+        <span class="muted small">${plural(g.photos.length, 'item')}${g.reclaim ? ` · ${fmtSize(g.reclaim)} to free` : ''}</span>
+        <div class="spacer"></div>
+        <button class="btn ghost small" data-dismiss>Not duplicates</button>
+        <button class="btn small ${others ? 'primary' : ''}" data-clean ${others ? '' : 'disabled'} title="${others ? '' : 'Only your own uploads can be moved to the trash. Copies on drives stay on the drive.'}">${others ? `Move ${plural(others, 'other')} to trash` : 'Nothing to remove'}</button></div>
+      <div class="dupe-items">${g.photos.map((p) => `<figure class="dupe ${p.id === keep ? 'keep' : ''}" data-id="${p.id}">
+          <button class="thumb" data-open title="Open">${p.media_type === 'video' ? '<span class="vid">▶</span>' : ''}<img loading="lazy" src="/media/thumb/${p.id}?v=${p.v || ''}" alt=""></button>
+          <figcaption>${p.id === keep ? '<b class="keep-tag">Keep</b>' : `<button class="link" data-keep>Keep this</button>`}
+            <div class="name" title="${esc(p.original_name)}">${esc(p.original_name)}</div>
+            <div class="meta">${p.width && p.height ? `${p.width}×${p.height} · ` : ''}${fmtSize(p.size)}</div>
+            <div class="meta">${fmtDayYear.format(parseLocal(p.taken_at))}</div>
+            <div class="where">${where(p)}</div></figcaption></figure>`).join('')}</div>
+      ${drives && !others ? '<p class="muted small" style="margin:8px 0 0">The other copies are on drives, which are read-only here. Delete them on the drive if you don\'t need them.</p>' : ''}
+    </section>`;
+  };
+  const checking = d.checking ? `<div class="notice">${ICON.scan}<span>Checking older photos and videos for duplicates: ${d.checking.done.toLocaleString()} of ${d.checking.total.toLocaleString()}. This page updates as it goes.</span></div>` : '';
+  view.innerHTML = `<div id="dupes"><div class="page-head"><h1>Duplicates</h1>
+      <div class="sub">${[d.exact.groups && `${plural(d.exact.groups, 'set')} of exact copies`, d.similar.groups && `${plural(d.similar.groups, 'set')} that look alike`].filter(Boolean).join(' · ')}</div>
+      <div class="actions">${d.exact.removable ? `<button class="btn primary" id="cleanAll">${ICON.trash}Remove all exact copies (${fmtSize(d.exact.bytes)})</button>` : ''}</div></div>
+    ${checking}
+    ${groups.length ? groups.map(card).join('') : `<div class="empty"><h2>No duplicates found</h2><p>Picturd compares everything in your library and on your drives: exact copies of the same file, and photos that look the same after resizing or re-saving.</p></div>`}
+    ${d.total > groups.length ? `<p class="muted small">Showing the first ${groups.length} of ${d.total} sets. Clean these up to see more.</p>` : ''}
+    <p class="muted small" style="margin-top:24px"><button class="link" id="resetDismissed">Show sets I marked as not duplicates</button></p></div>`;
+  if (d.checking) setTimeout(() => { if (token === state.route) renderDuplicates(); }, 4000);
+  const byKey = new Map(groups.map((g) => [g.key, g]));
+  $('#dupes').onclick = async (e) => {
+    const sec = e.target.closest('.dupe-group'), g = sec && byKey.get(sec.dataset.key);
+    const fig = e.target.closest('.dupe');
+    if (e.target.closest('[data-open]') && fig) return openViewer(+fig.dataset.id);
+    if (!g) return;
+    if (e.target.closest('[data-keep]')) {
+      g.keep = +fig.dataset.id;
+      g.reclaim = g.photos.filter((p) => p.id !== g.keep && p.mine).reduce((n, p) => n + (p.size || 0), 0);
+      return (sec.outerHTML = card(g));
+    }
+    if (e.target.closest('[data-dismiss]')) {
+      await api('/api/duplicates/dismiss', { method: 'POST', body: { key: g.key } });
+      toast('Got it. This set won\'t be shown again.'); return renderDuplicates();
+    }
+    if (e.target.closest('[data-clean]')) return trashItems(g.photos.filter((p) => p.id !== g.keep && p.mine).map((p) => p.id), () => renderDuplicates());
+  };
+  const all = $('#cleanAll');
+  if (all) all.onclick = async () => {
+    const ids = groups.filter((g) => g.kind === 'exact').flatMap((g) => g.photos.filter((p) => p.id !== g.keep && p.mine).map((p) => p.id));
+    if (!(await confirmModal(`Move ${plural(ids.length, 'exact copy', 'exact copies')} to the trash?`, `One copy of each is kept: the largest, preferring one on a drive. You can restore them from Trash for ${state.trashDays || 30} days.`, 'Move to trash'))) return;
+    trashItems(ids, () => renderDuplicates());
+  };
+  $('#resetDismissed').onclick = async () => { const r = await api('/api/duplicates/reset-dismissed', { method: 'POST' }); toast(r.count ? `Showing ${plural(r.count, 'set')} again` : 'Nothing was hidden'); renderDuplicates(); };
+}
+
 // ---------- Albums ----------
 function rangeLabel(a, b) {
   const x = fmtMonthShort.format(parseLocal(a)), y = fmtMonthShort.format(parseLocal(b));
@@ -555,13 +622,16 @@ async function renderAlbums() {
   const token = (state.route = Symbol()); state.photos = [];
   const { albums } = await api('/api/albums');
   if (token !== state.route) return;
-  view.innerHTML = `<div class="page-head"><h1>Albums</h1><div class="sub">${plural(albums.length, 'album')}</div></div>
+  const mine = albums.filter((a) => a.role === 'owner'), shared = albums.filter((a) => a.role !== 'owner');
+  const cardHtml = (a) => `<a class="album-card" href="#/album/${a.id}">
+        <div class="cover">${a.cover_id ? `<img loading="lazy" src="/media/thumb/${a.cover_id}" alt="">` : ICON.folder}${a.role === 'owner' && a.share_count ? `<span class="shared-tag" title="Shared with ${plural(a.share_count, 'person', 'people')}">${ICON.users}${a.share_count}</span>` : ''}</div>
+        <div class="name">${esc(a.name)}</div><div class="meta">${a.role !== 'owner' ? `${esc(a.owner_name || 'Someone')} · ` : ''}${plural(a.count, 'item')}${a.first_taken ? ' · ' + rangeLabel(a.first_taken, a.last_taken) : ''}</div></a>`;
+  view.innerHTML = `<div class="page-head"><h1>Albums</h1><div class="sub">${plural(mine.length, 'album')}${shared.length ? ` · ${shared.length} shared with you` : ''}</div></div>
     <div class="albums">
       <a class="album-card new" href="#" id="newAlbum"><div class="cover">${ICON.plus}</div><div class="name">New album</div><div class="meta">Collect photos and videos together</div></a>
-      ${albums.map((a) => `<a class="album-card" href="#/album/${a.id}">
-        <div class="cover">${a.cover_id ? `<img loading="lazy" src="/media/thumb/${a.cover_id}" alt="">` : ICON.folder}</div>
-        <div class="name">${esc(a.name)}</div><div class="meta">${plural(a.count, 'item')}${a.first_taken ? ' · ' + rangeLabel(a.first_taken, a.last_taken) : ''}</div></a>`).join('')}
-    </div>`;
+      ${mine.map(cardHtml).join('')}
+    </div>
+    ${shared.length ? `<h2 class="section-title">Shared with you</h2><div class="albums">${shared.map(cardHtml).join('')}</div>` : ''}`;
   $('#newAlbum').onclick = async (e) => {
     e.preventDefault();
     const name = await promptModal('New album', 'Album name'); if (!name) return;
@@ -574,30 +644,67 @@ async function renderAlbum(id) {
   let album;
   try { album = await api(`/api/albums/${id}`); } catch { view.innerHTML = '<div class="empty"><h2>Album not found</h2></div>'; return; }
   state.album = album;
-  $('#selRemove').hidden = false;
-  const head = `<h1 id="albumTitle" title="Click to rename" style="cursor:text">${esc(album.name)}</h1>
-    <div class="sub">${plural(album.count, 'item')}${album.first_taken ? ' · ' + rangeLabel(album.first_taken, album.last_taken) : ''}</div>
-    <div class="actions"><button class="btn" id="albumAdd">${ICON.plus}Upload to album</button>${album.count ? `<a class="btn ghost" id="albumZip" href="/api/albums/${album.id}/zip" download>Download</a>` : ''}<button class="btn ghost" id="albumDel">Delete album</button></div>`;
-  await renderMediaView({ album: id }, { head, sub: ' ', emptyTitle: 'This album is empty', emptyText: 'Select items in your timeline and choose "Add to album", or drop files here to upload straight into this album.' });
+  const owner = album.role === 'owner', canAdd = album.role !== 'viewer';
+  $('#selRemove').hidden = !canAdd;
+  const who = owner ? (album.share_count ? ` · <button class="link" id="albumMembers">Shared with ${plural(album.share_count, 'person', 'people')}</button>` : '')
+    : ` · Shared by ${esc(album.owner_name || 'someone')} · ${canAdd ? 'you can add photos' : 'view only'}`;
+  const head = `<h1 id="albumTitle" ${owner ? 'title="Click to rename" style="cursor:text"' : ''}>${esc(album.name)}</h1>
+    <div class="sub">${plural(album.count, 'item')}${album.first_taken ? ' · ' + rangeLabel(album.first_taken, album.last_taken) : ''}${who}</div>
+    <div class="actions">${canAdd ? `<button class="btn" id="albumAdd">${ICON.plus}Upload to album</button>` : ''}${owner ? `<button class="btn ghost" id="albumShare">${ICON.users}Share</button>` : ''}${album.count ? `<a class="btn ghost" id="albumZip" href="/api/albums/${album.id}/zip" download>Download</a>` : ''}${owner ? '<button class="btn ghost" id="albumDel">Delete album</button>' : '<button class="btn ghost" id="albumLeave">Leave album</button>'}</div>`;
+  await renderMediaView({ album: id }, { head, sub: ' ', emptyTitle: 'This album is empty', emptyText: canAdd ? 'Select items in your timeline and choose "Add to album", or drop files here to upload straight into this album.' : 'Nothing has been added yet.' });
   $('#subline')?.remove();
-  $('#albumTitle').onclick = async () => {
+  if (owner) $('#albumTitle').onclick = async () => {
     const name = await promptModal('Rename album', 'Album name', album.name);
     if (name && name !== album.name) { await api(`/api/albums/${id}`, { method: 'PATCH', body: { name } }); route(); }
   };
-  $('#albumAdd').onclick = () => $('#fileInput').click();
-  $('#albumDel').onclick = async () => {
-    if (!(await confirmModal(`Delete "${album.name}"?`, 'The album is removed. Its photos and videos stay in your library.', 'Delete album'))) return;
+  if (canAdd) $('#albumAdd').onclick = () => $('#fileInput').click();
+  if (owner) $('#albumShare').onclick = () => shareModal(album);
+  if ($('#albumMembers')) $('#albumMembers').onclick = () => shareModal(album);
+  if (!owner) $('#albumLeave').onclick = async () => {
+    if (!(await confirmModal(`Leave "${album.name}"?`, `It disappears from your albums.${canAdd ? ' Anything you added to it is taken out of the album (it stays in your library).' : ''} ${album.owner_name || 'The owner'} can share it with you again.`, 'Leave album'))) return;
+    await api(`/api/albums/${id}/leave`, { method: 'POST' });
+    toast(`You left ${album.name}`); location.hash = '#/albums';
+  };
+  if (owner) $('#albumDel').onclick = async () => {
+    if (!(await confirmModal(`Delete "${album.name}"?`, `The album is removed${album.share_count ? ` for everyone it's shared with` : ''}. Its photos and videos stay in your library.`, 'Delete album'))) return;
     await api(`/api/albums/${id}`, { method: 'DELETE' });
     location.hash = '#/albums';
   };
 }
 
+// Share an album: for each person, not shared / can view / can add.
+async function shareModal(album) {
+  const [{ people }, { members }] = await Promise.all([api('/api/people'), api(`/api/albums/${album.id}/shares`)]);
+  const level = new Map(members.map((m) => [m.id, m.can_add ? 'add' : 'view']));
+  const body = $('#modalBody');
+  body.innerHTML = `<h2>Share "${esc(album.name)}"</h2>
+    <p class="hint" style="margin:0 0 14px">People you share with see this album under Albums. <b>Can add</b> also lets them add their own photos and videos; they can take out only what they added.</p>
+    ${people.length ? `<div class="share-list">${people.map((u) => `<div class="share-row">${avatarHtml(u)}<span class="who">${esc(u.display_name)} <small class="muted">@${esc(u.username)}</small></span>
+      <select data-user="${u.id}" aria-label="Access for ${esc(u.display_name)}">
+        <option value="">Not shared</option><option value="view" ${level.get(u.id) === 'view' ? 'selected' : ''}>Can view</option><option value="add" ${level.get(u.id) === 'add' ? 'selected' : ''}>Can add</option>
+      </select></div>`).join('')}</div>` : `<p class="muted">There's nobody else on this server yet. ${state.user.is_admin ? 'Add people under Settings, Users.' : 'Ask an admin to add accounts.'}</p>`}
+    <div class="form-error" hidden></div>
+    <div class="row"><button class="btn ghost" data-cancel>Cancel</button>${people.length ? '<button class="btn primary" data-save>Save</button>' : ''}</div>`;
+  openModal();
+  body.onclick = async (e) => {
+    if (e.target.closest('[data-cancel]')) return closeModal();
+    if (!e.target.closest('[data-save]')) return;
+    const shares = $$('select[data-user]', body).filter((x) => x.value).map((x) => ({ user_id: +x.dataset.user, can_add: x.value === 'add' }));
+    const dropped = members.filter((m) => !shares.some((x) => x.user_id === m.id));
+    if (dropped.length && !(await confirmModal(`Stop sharing with ${dropped.map((m) => m.display_name).join(', ')}?`, 'They lose access to the album, and anything they added is taken out of it (it stays in their own library).', 'Stop sharing'))) return shareModal(album);
+    try {
+      const a = await api(`/api/albums/${album.id}/shares`, { method: 'PUT', body: { shares } });
+      closeModal(); toast(a.share_count ? `Shared with ${plural(a.share_count, 'person', 'people')}` : 'No longer shared'); route();
+    } catch (ex) { const err = $('.form-error', body); err.textContent = ex.message; err.hidden = false; }
+  };
+}
+
 async function pickAlbum(photoIds, done) {
-  const { albums } = await api('/api/albums');
+  const albums = (await api('/api/albums')).albums.filter((a) => a.role !== 'viewer');
   const body = $('#modalBody');
   body.innerHTML = `<h2>Add ${plural(photoIds.length, 'item')} to album</h2><div class="list">
     <button data-new="1"><span class="ph">${ICON.plus}</span><span>New album…</span></button>
-    ${albums.map((a) => `<button data-id="${a.id}">${a.cover_id ? `<img src="/media/thumb/${a.cover_id}" alt="">` : `<span class="ph">${ICON.folder}</span>`}<span><b>${esc(a.name)}</b><br><small class="muted">${plural(a.count, 'item')}</small></span></button>`).join('')}
+    ${albums.map((a) => `<button data-id="${a.id}">${a.cover_id ? `<img src="/media/thumb/${a.cover_id}" alt="">` : `<span class="ph">${ICON.folder}</span>`}<span><b>${esc(a.name)}</b><br><small class="muted">${a.role === 'contributor' ? `Shared by ${esc(a.owner_name || 'someone')} · ` : ''}${plural(a.count, 'item')}</small></span></button>`).join('')}
     </div><div class="row"><button class="btn ghost" data-cancel="1">Cancel</button></div>`;
   openModal();
   body.onclick = async (e) => {
@@ -1407,7 +1514,7 @@ async function uploadFiles(files) {
   if (!ok.length) return toast(skipped ? 'Those files aren\'t supported. Picturd takes JPEG, PNG, WebP, GIF, TIFF, AVIF, MP4, MOV, WebM and MKV.' : 'No files');
   const driveId = await chooseUploadTarget(ok.length);
   if (driveId == null) return;
-  const albumId = state.album?.id;
+  const albumId = state.album && state.album.role !== 'viewer' ? state.album.id : undefined;
   const box = $('#uploads'); box.hidden = false;
   const total = ok.reduce((s, f) => s + f.size, 0) || 1;
   let sent = 0, current = '';
@@ -1417,7 +1524,7 @@ async function uploadFiles(files) {
   const render = (title) => {
     box.innerHTML = `<div class="h"><span>${title}</span><button class="icon-btn" style="width:28px;height:28px" aria-label="Hide" onclick="this.closest('.uploads').hidden=true"><svg viewBox="0 0 24 24" style="width:16px;height:16px"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
       <div class="bar"><i style="width:${Math.round((sent / total) * 100)}%"></i></div>
-      <div class="d">${counts.added} added${counts.restored ? ` · ${counts.restored} restored from trash` : ''}${counts.duplicate ? ` · ${counts.duplicate} already in library` : ''}${counts.error ? ` · ${counts.error} failed` : ''}${counts.unsupported ? ` · ${counts.unsupported} skipped` : ''}</div>
+      <div class="d">${counts.added} added${counts.restored ? ` · ${counts.restored} restored from trash` : ''}${counts.duplicate ? ` · ${counts.duplicate} already in library` : ''}${counts.onDrive ? ` · ${counts.onDrive} also on a drive (<a href="#/duplicates">see Duplicates</a>)` : ''}${counts.error ? ` · ${counts.error} failed` : ''}${counts.unsupported ? ` · ${counts.unsupported} skipped` : ''}</div>
       ${current ? `<div class="cur">${esc(current)}</div>` : ''}${errors.length ? `<div class="cur" style="color:var(--danger)">${esc(errors.slice(-1)[0])}</div>` : ''}`;
   };
   render(label);
@@ -1438,7 +1545,7 @@ async function uploadFiles(files) {
         sent = base + Math.min(loaded, batchSize);
         render(loaded >= batchSize ? 'Processing…' : label);
       });
-      res.results.forEach((r) => { counts[r.status] = (counts[r.status] || 0) + 1; if (r.status === 'error') errors.push(`${r.name}: ${r.error}`); });
+      res.results.forEach((r) => { counts[r.status] = (counts[r.status] || 0) + 1; if (r.on_drive) counts.onDrive = (counts.onDrive || 0) + 1; if (r.status === 'error') errors.push(`${r.name}: ${r.error}`); });
     } catch (e) { counts.error += batch.length; errors.push(e.message); }
     sent = base + batchSize;
   }
