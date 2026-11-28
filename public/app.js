@@ -581,7 +581,7 @@ async function renderDuplicates() {
   const checking = d.checking ? `<div class="notice">${ICON.scan}<span>Checking older photos and videos for duplicates: ${d.checking.done.toLocaleString()} of ${d.checking.total.toLocaleString()}. This page updates as it goes.</span></div>` : '';
   view.innerHTML = `<div id="dupes"><div class="page-head"><h1>Duplicates</h1>
       <div class="sub">${[d.exact.groups && `${plural(d.exact.groups, 'set')} of exact copies`, d.similar.groups && `${plural(d.similar.groups, 'set')} that look alike`].filter(Boolean).join(' · ')}</div>
-      <div class="actions">${d.exact.removable ? `<button class="btn primary" id="cleanAll">${ICON.trash}Remove all exact copies (${fmtSize(d.exact.bytes)})</button>` : ''}</div></div>
+      <div class="actions">${d.exact.removable + d.similar.removable ? `<button class="btn primary" id="cleanEverything">${ICON.trash}Delete all duplicates (${plural(d.exact.removable + d.similar.removable, 'item')}, ${fmtSize(d.exact.bytes + d.similar.bytes)})</button>` : ''}${d.exact.removable && d.similar.removable ? `<button class="btn ghost" id="cleanAll">Exact copies only (${fmtSize(d.exact.bytes)})</button>` : ''}</div></div>
     ${checking}
     ${groups.length ? groups.map(card).join('') : `<div class="empty"><h2>No duplicates found</h2><p>Picturd compares everything in your library and on your drives: exact copies of the same file, and photos that look the same after resizing or re-saving.</p></div>`}
     ${d.total > groups.length ? `<p class="muted small">Showing the first ${groups.length} of ${d.total} sets. Clean these up to see more.</p>` : ''}
@@ -604,10 +604,23 @@ async function renderDuplicates() {
     }
     if (e.target.closest('[data-clean]')) return trashItems(g.photos.filter((p) => p.id !== g.keep && p.mine).map((p) => p.id), () => renderDuplicates());
   };
+  // Everything but the copy marked Keep in each set (your "Keep this" picks count), including sets past the first page.
+  const toTrash = (kinds) => [
+    ...groups.filter((g) => kinds.includes(g.kind)).flatMap((g) => g.photos.filter((p) => p.id !== g.keep && p.mine).map((p) => p.id)),
+    ...(d.more || []).filter((g) => kinds.includes(g.kind)).flatMap((g) => g.removable),
+  ];
+  const driveNote = d.drive_only ? ` ${plural(d.drive_only, 'set')} only on drives ${d.drive_only === 1 ? 'is' : 'are'} left alone: Picturd never deletes files on a drive.` : '';
   const all = $('#cleanAll');
   if (all) all.onclick = async () => {
-    const ids = groups.filter((g) => g.kind === 'exact').flatMap((g) => g.photos.filter((p) => p.id !== g.keep && p.mine).map((p) => p.id));
-    if (!(await confirmModal(`Move ${plural(ids.length, 'exact copy', 'exact copies')} to the trash?`, `One copy of each is kept: the largest, preferring one on a drive. You can restore them from Trash for ${state.trashDays || 30} days.`, 'Move to trash'))) return;
+    const ids = toTrash(['exact']);
+    if (!(await confirmModal(`Move ${plural(ids.length, 'exact copy', 'exact copies')} to the trash?`, `One copy of each is kept: the one marked Keep. You can restore them from Trash for ${state.trashDays || 30} days.`, 'Move to trash'))) return;
+    trashItems(ids, () => renderDuplicates());
+  };
+  const every = $('#cleanEverything');
+  if (every) every.onclick = async () => {
+    const ids = toTrash(['exact', 'similar']);
+    const similar = d.similar.removable ? ` Look-alikes are included, so glance over those sets first: two shots taken a second apart can look the same.` : '';
+    if (!(await confirmModal(`Delete all ${plural(ids.length, 'duplicate')}?`, `In each set the copy marked Keep stays and the rest of your uploads move to the trash.${similar}${driveNote} You can restore them from Trash for ${state.trashDays || 30} days.`, 'Move to trash'))) return;
     trashItems(ids, () => renderDuplicates());
   };
   $('#resetDismissed').onclick = async () => { const r = await api('/api/duplicates/reset-dismissed', { method: 'POST' }); toast(r.count ? `Showing ${plural(r.count, 'set')} again` : 'Nothing was hidden'); renderDuplicates(); };

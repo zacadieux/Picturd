@@ -517,12 +517,16 @@ app.get('/api/duplicates', (req, res) => {
     };
   }).filter((g) => !dismissed.has(g.key))
     .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'exact' ? -1 : 1) || b.reclaim - a.reclaim || (a.photos[0].taken_at < b.photos[0].taken_at ? 1 : -1));
-  const sum = (k, f) => groups.filter((g) => g.kind === k).reduce((n, g) => n + f(g), 0);
+  const sum = (k, f) => groups.filter((g) => !k || g.kind === k).reduce((n, g) => n + f(g), 0);
+  const limit = +req.query.limit || 300;
   res.json({
-    groups: groups.slice(0, +req.query.limit || 300),
+    groups: groups.slice(0, limit),
     total: groups.length,
     exact: { groups: sum('exact', () => 1), removable: sum('exact', (g) => g.removable.length), bytes: sum('exact', (g) => g.reclaim) },
-    similar: { groups: sum('similar', () => 1) },
+    similar: { groups: sum('similar', () => 1), removable: sum('similar', (g) => g.removable.length), bytes: sum('similar', (g) => g.reclaim) },
+    // Sets only on drives (nothing of yours to trash), and what "delete all" would trash in sets past the limit.
+    drive_only: groups.filter((g) => !g.removable.length).length,
+    more: groups.slice(limit).map((g) => ({ kind: g.kind, removable: g.removable })),
     checking: dupes.backfill.running ? { done: dupes.backfill.done, total: dupes.backfill.total } : null,
   });
 });
