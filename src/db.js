@@ -16,7 +16,7 @@ const db = new Database(path.join(DATA_DIR, 'picturd.db'));
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const PHOTOS_TABLE = `
 CREATE TABLE photos (
@@ -160,8 +160,22 @@ function migrateV3() {
   })();
 }
 
+// v3 -> v4: trash (soft delete for uploads) and device names for signed-in sessions.
+function migrateV4() {
+  if (db.pragma('user_version', { simple: true }) >= 4) return;
+  db.transaction(() => {
+    db.exec(`
+      ALTER TABLE photos ADD COLUMN deleted_at TEXT;      -- set when moved to the trash
+      CREATE INDEX idx_photos_trash ON photos(user_id, deleted_at) WHERE deleted_at IS NOT NULL;
+      ALTER TABLE sessions ADD COLUMN user_agent TEXT;
+    `);
+    db.pragma('user_version = 4');
+  })();
+}
+
 migrateV2();
 migrateV3();
+migrateV4();
 // The timeline mixes uploads and drives, so it pages through all photos by date. Without this
 // index every page sorted the whole table (about 80 ms at 200k items; about 1 ms with it).
 db.exec('CREATE INDEX IF NOT EXISTS idx_photos_taken_all ON photos(taken_at DESC, id DESC)');

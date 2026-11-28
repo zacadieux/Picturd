@@ -11,6 +11,7 @@ services:
     environment:
       TZ: "${TZ:-UTC}"                         # used for file dates when an item has no capture date
       MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-4096}"  # largest single upload
+      TRASH_DAYS: "${TRASH_DAYS:-30}"          # deleted items are kept this long
       TRUST_PROXY: "${TRUST_PROXY:-}"          # set to 1 behind a reverse proxy (Nginx Proxy Manager, Traefik, Caddy)
       PICTURD_DRIVES_ROOT: /drives               # drives must be mounted inside this folder
     volumes:

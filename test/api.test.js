@@ -180,7 +180,66 @@ test('albums, favorites, edit date, delete', async () => {
   assert.equal(upd.taken_at, '2001-02-03T04:05:00');
   assert.equal(upd.taken_at_source, 'manual');
   assert.equal((await zac.json('DELETE', `/api/photos/${ids[0]}`)).status, 200);
+  assert.equal((await zac.req('GET', `/media/thumb/${ids[0]}`)).status, 200, 'trashed items keep their files');
+  assert.equal((await zac.json('DELETE', `/api/photos/${ids[0]}`)).status, 200, 'deleting from the trash removes it for good');
   assert.equal((await zac.req('GET', `/media/thumb/${ids[0]}`)).status, 404);
+});
+
+test('trash: delete moves to trash, restore brings back, purge and empty remove for good', async () => {
+  const before = (await zac.get('/api/photos')).photos;
+  const [a, b] = before;
+  const album = await zac.post('/api/albums', { name: 'Trash test', photoIds: [a.id, b.id] });
+  await zac.post('/api/photos/bulk', { ids: [a.id], action: 'favorite' });
+  const del = await zac.post('/api/photos/bulk', { ids: [a.id, b.id], action: 'delete' });
+  assert.equal(del.count, 2); assert.equal(del.trash_days, 30);
+  assert.equal((await zac.get('/api/photos')).photos.length, before.length - 2, 'hidden from the timeline');
+  assert.equal((await zac.get('/api/photos?favorite=1')).photos.some((p) => p.id === a.id), false, 'and from favorites');
+  assert.equal((await zac.get(`/api/albums/${album.id}`)).count, 0, 'and from albums');
+  const trash = (await zac.get('/api/photos?trash=1')).photos;
+  assert.deepEqual(trash.map((p) => p.id).sort(), [a.id, b.id].sort());
+  assert.ok(trash.every((p) => p.deleted_at));
+  assert.equal((await zac.get('/api/me')).stats.trash, 2);
+  assert.equal((await sam.get('/api/photos?trash=1')).photos.length, 0, 'trash is private');
+  assert.equal((await sam.post('/api/photos/bulk', { ids: [a.id], action: 'restore' })).count, 0);
+
+  // Restore keeps favorites and album membership.
+  assert.equal((await zac.post('/api/photos/bulk', { ids: [a.id], action: 'restore' })).count, 1);
+  assert.equal((await zac.get('/api/photos?favorite=1')).photos.some((p) => p.id === a.id), true);
+  assert.equal((await zac.get(`/api/albums/${album.id}`)).count, 1);
+  // Purge only works on trashed items.
+  assert.equal((await zac.post('/api/photos/bulk', { ids: [a.id], action: 'purge' })).count, 0);
+  assert.equal((await zac.post('/api/photos/bulk', { ids: [b.id], action: 'purge' })).count, 1);
+  assert.equal((await zac.req('GET', `/media/original/${b.id}`)).status, 404);
+
+  // Old trash expires; empty trash clears the rest.
+  await zac.post('/api/photos/bulk', { ids: [a.id], action: 'delete' });
+  const { db } = require('../src/db');
+  db.prepare("UPDATE photos SET deleted_at = '2000-01-01T00:00:00Z' WHERE id = ?").run(a.id);
+  assert.equal(app.purgeExpiredTrash(), 1);
+  assert.equal((await zac.get('/api/photos?trash=1')).photos.length, 0);
+  const c = (await zac.get('/api/photos')).photos[0];
+  await zac.json('DELETE', `/api/photos/${c.id}`);
+  assert.equal((await zac.post('/api/trash/empty')).count, 1);
+  assert.equal((await zac.get('/api/me')).stats.trash, 0);
+});
+
+test('sessions: list devices, sign out one or all others', async () => {
+  const phone = client();
+  await phone.json('POST', '/api/auth/login', { username: 'zac', password: 'password123' });
+  const { sessions } = await zac.get('/api/me/sessions');
+  assert.ok(sessions.length >= 2);
+  assert.equal(sessions.filter((s) => s.current).length, 1);
+  const other = sessions.find((s) => !s.current);
+  assert.match(other.id, /^[0-9a-f]{16}$/);
+  assert.equal((await sam.json('DELETE', `/api/me/sessions/${other.id}`)).status, 404, "can't end someone else's session");
+  assert.equal((await zac.json('DELETE', `/api/me/sessions/${other.id}`)).status, 200);
+  await phone.json('POST', '/api/auth/login', { username: 'zac', password: 'password123' });
+  await zac.post('/api/me/sessions/sign-out-others');
+  assert.equal((await phone.json('GET', '/api/me')).status, 401);
+  assert.equal((await zac.get('/api/me/sessions')).sessions.length, 1);
+  const srv = await zac.get('/api/server');
+  assert.equal(srv.version, require('../package.json').version);
+  assert.equal((await sam.json('GET', '/api/server')).status, 403);
 });
 
 test('profile: settings, display name, password change', async () => {
@@ -201,11 +260,12 @@ test('profile: settings, display name, password change', async () => {
 test('deleting a user removes their library; admins cannot delete themselves', async () => {
   const users = (await zac.get('/api/users')).users;
   const samId = users.find((u) => u.username === 'sam').id;
+  const zacCount = (await zac.get('/api/photos')).photos.length;
   assert.equal((await zac.json('DELETE', `/api/users/${users.find((u) => u.username === 'zac').id}`)).status, 400);
   assert.equal((await zac.json('DELETE', `/api/users/${samId}`)).status, 200);
   assert.equal((await sam.json('GET', '/api/photos')).status, 401, 'their sessions are gone');
   assert.equal(fs.existsSync(path.join(process.env.DATA_DIR, 'originals', `u${samId}`)), false);
-  assert.equal((await zac.get('/api/photos')).photos.length, 3);
+  assert.equal((await zac.get('/api/photos')).photos.length, zacCount, "other libraries are untouched");
 });
 
 test('logout ends the session; SPA fallback serves index.html', async () => {

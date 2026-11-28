@@ -24,13 +24,25 @@ const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 function createSession(res, req, userId) {
   const token = crypto.randomBytes(32).toString('base64url');
   const expires = new Date(Date.now() + SESSION_DAYS * 864e5);
-  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(sha(token), userId, expires.toISOString());
+  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, user_agent) VALUES (?, ?, ?, ?)')
+    .run(sha(token), userId, expires.toISOString(), String(req.headers['user-agent'] || '').slice(0, 300) || null);
   res.cookie(COOKIE, token, { httpOnly: true, sameSite: 'lax', secure: req.secure, expires, path: '/' });
 }
 /** Sign a user out everywhere except the session making this request. */
 function destroyOtherSessions(req, userId) {
   const token = readCookie(req);
   db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').run(userId, token ? sha(token) : '');
+}
+/** This user's signed-in devices. id is a short prefix of the token hash (never the token). */
+function listSessions(req, userId) {
+  const token = readCookie(req), mine = token ? sha(token) : '';
+  return db.prepare('SELECT token_hash, created_at, expires_at, user_agent FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC')
+    .all(userId, new Date().toISOString())
+    .map((s) => ({ id: s.token_hash.slice(0, 16), created_at: s.created_at, expires_at: s.expires_at, user_agent: s.user_agent, current: s.token_hash === mine }));
+}
+function destroySessionById(userId, id) {
+  if (!/^[0-9a-f]{16}$/.test(String(id))) return 0;
+  return db.prepare("DELETE FROM sessions WHERE user_id = ? AND substr(token_hash, 1, 16) = ?").run(userId, id).changes;
 }
 const pruneSessions = () => db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(new Date().toISOString());
 function destroySession(req, res) {
@@ -88,4 +100,4 @@ function publicUser(u) {
   return { id: u.id, username: u.username, display_name: u.display_name, is_admin: !!u.is_admin, color: u.color, settings, created_at: u.created_at };
 }
 
-module.exports = { hashPassword, verifyPassword, createSession, destroySession, destroyOtherSessions, pruneSessions, loadUser, requireUser, requireAdmin, sameOrigin, loginLimiter, publicUser };
+module.exports = { hashPassword, verifyPassword, createSession, destroySession, destroyOtherSessions, pruneSessions, listSessions, destroySessionById, loadUser, requireUser, requireAdmin, sameOrigin, loginLimiter, publicUser };

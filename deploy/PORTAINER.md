@@ -39,6 +39,7 @@ All of these are optional.
 | `TZ` | `UTC` | Your timezone, for example `America/New_York` |
 | `TRUST_PROXY` | empty | Set to `1` behind a reverse proxy |
 | `MAX_UPLOAD_MB` | `4096` | Largest single upload |
+| `TRASH_DAYS` | `30` | Days deleted items stay in the trash |
 
 ## Drives (scan existing folders and disks)
 
@@ -52,11 +53,11 @@ Picturd can index folders that already hold photos and videos, such as a NAS sha
          - /media/usb-backup/Pictures:/drives/usb-backup:ro
    ```
    Then click **Update the stack**.
-2. In Picturd, open the account menu and choose **Manage drives**.
+2. In Picturd, open the account menu and choose **Drives** (under Admin).
 3. Click **Add drive** and pick the folder. Give it a name, choose how often to rescan (manual, every 15 minutes, hourly, every 6 hours, daily or weekly), and tick who can see it.
 4. The first scan starts right away. Its progress shows on the page.
 
-Each person sees the drives they've been given in their sidebar, timeline, search and albums. You can also change a person's drives from **Manage users**, using **Drive access**.
+Each person sees the drives they've been given in their sidebar, timeline, search and albums. You can also change a person's drives from **Settings → Users**, using **Drive access**.
 
 Drive items are read-only in Picturd: people can view, download, favorite and add them to albums, but not delete or re-date them.
 
@@ -66,7 +67,7 @@ Rescans pick up new, changed and deleted files. If a drive is missing or empty w
 
 ## First sign-in
 
-Open `http://<your-server>:3000`. The first account you create becomes the admin. Add accounts for everyone else under **Manage users** in the account menu.
+Open `http://<your-server>:3000`. The first account you create becomes the admin. Add accounts for everyone else under **Users** in the account menu.
 
 ## Updating
 
