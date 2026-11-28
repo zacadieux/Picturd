@@ -119,6 +119,7 @@ node src/import.js --user <username> /import
 
 ## Troubleshooting
 
+- **"failed to read dockerfile: open Dockerfile: no such file or directory"**: the stack is trying to build the image instead of pulling it. Use the stack file from this guide: in a Repository stack, set **Compose path** to `deploy/portainer-stack.yml`; in the Web editor, paste `deploy/portainer-stack.yml`, not a file with a `build:` line. Picturd before 0.11.2 had `build: .` in the root `docker-compose.yml`, which causes this error.
 - **A USB disk or NAS share mounted after the stack started doesn't show up**: restart the stack. If your host supports shared mounts (most Linux servers with systemd do), you can avoid this by adding `,rslave` to the line, for example `- /media:/drives/media:ro,rslave`. If the deploy then fails with "not a shared or slave mount", remove it again.
 - **"Mounted read-only" when allowing uploads into a drive**: that folder's line still ends in `:ro`. See *Uploading into a drive* above.
 - **Container shows as unhealthy**: open its logs in Portainer. Picturd prints why it stopped, for example a data folder it can't write to.

@@ -1,8 +1,8 @@
 services:
   picturd:
-    # Uses the published image. To build from this checkout instead: docker compose up -d --build
+    # Uses the published image, so no build is needed (this file also works as a Portainer stack).
+    # To build from this checkout instead, see docker-compose.build.yml.
     image: ghcr.io/zacadieux/picturd:${PICTURD_TAG:-latest}
-    build: .
     container_name: picturd
     restart: unless-stopped
     stop_grace_period: 15s

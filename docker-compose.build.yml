@@ -1,0 +1,7 @@
+# Build the image from this checkout instead of pulling the published one:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+# Kept separate so the main docker-compose.yml never needs a Dockerfile (Portainer can't build from it).
+services:
+  picturd:
+    image: picturd:local
+    build: .
