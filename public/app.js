@@ -91,7 +91,16 @@ async function boot() {
   } catch (e) { showAuth('login'); }
 }
 
+// Inside the Android app, which adds window.PicturdApp: it has its own sign-in screen and backup settings.
+const phoneApp = window.PicturdApp || null;
+if (phoneApp) {
+  $('#phoneBackupBtn').hidden = false;
+  $('#phoneBackupBtn').onclick = () => phoneApp.openBackup();
+  $('#shortcutsBtn').hidden = true;
+}
+
 function showAuth(mode) {
+  if (phoneApp) return phoneApp.signedOut();
   state.user = null;
   document.documentElement.dataset.theme = 'system';
   document.documentElement.style.removeProperty('--tile-h');
@@ -475,6 +484,8 @@ $('#selRemove').onclick = async () => {
 function downloadItems(ids) {
   if (!ids.length) return;
   if (ids.length === 1) { const a = document.createElement('a'); a.href = `/media/original/${ids[0]}?download=1`; a.click(); return; }
+  // The Android app hands downloads to the phone's download manager, which can only fetch a link.
+  if (phoneApp) { phoneApp.download(`${location.origin}/api/photos/zip?ids=${ids.join(',')}`); toast(`Downloading a zip of ${plural(ids.length, 'item')}`); return; }
   const f = document.createElement('form');
   f.method = 'POST'; f.action = '/api/photos/zip'; f.hidden = true;
   f.innerHTML = `<input type="hidden" name="ids" value="${ids.join(',')}">`;

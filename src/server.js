@@ -80,6 +80,18 @@ app.post('/api/auth/login', auth.loginLimiter, (req, res) => {
   res.json({ user: auth.publicUser(u) });
 });
 
+// The Android app signs in here and gets a long-lived token for background backups.
+app.post('/api/auth/device', auth.loginLimiter, (req, res) => {
+  const u = db.prepare('SELECT * FROM users WHERE username = ?').get(String(req.body.username || '').trim());
+  const ok = auth.verifyPassword(String(req.body.password || ''), u?.password_hash);
+  if (!u || !ok) {
+    req.countAttempt();
+    return res.status(401).json({ error: 'Wrong username or password' });
+  }
+  req.clearAttempts();
+  res.json({ ...auth.createDeviceToken(u.id, req.body.device), user: auth.publicUser(u), version: VERSION });
+});
+
 app.post('/api/auth/logout', (req, res) => { auth.destroySession(req, res); res.json({ ok: true }); });
 
 // Everything below needs a signed-in user.
@@ -345,6 +357,8 @@ const setFavorite = db.transaction((uid, ids, on) => {
 app.post('/api/photos', upload.array('files', 500), async (req, res) => {
   const results = [];
   const mtimes = [].concat(req.body?.lastModified || []);
+  // backup=1 (the phone app): files Picturd can't show yet, like HEIC, are still saved onto the drive.
+  const keepUnsupported = req.body?.backup === '1';
   // driveId: save onto that drive's folder instead of the private library.
   let source = null;
   if (req.body?.driveId) {
@@ -355,7 +369,7 @@ app.post('/api/photos', upload.array('files', 500), async (req, res) => {
   for (const [i, f] of (req.files || []).entries()) {
     const name = Buffer.from(f.originalname, 'latin1').toString('utf8');
     const mtime = +mtimes[i] || undefined;
-    const r = source ? await ingestToDrive(f.path, name, { source, username: req.user.username, mtime })
+    const r = source ? await ingestToDrive(f.path, name, { source, username: req.user.username, mtime, keepUnsupported })
       : await ingestFile(f.path, name, { userId: req.user.id, move: true, mtime });
     // Added to the library, but the same file is already on a drive this person sees: say so.
     const onDrive = !source && r.status === 'added' && r.photo?.qhash
@@ -409,6 +423,8 @@ function nextDay(dateStr) {
   return d.toISOString().slice(0, 10);
 }
 
+// GET ?ids=1,2,3 is for the Android app, whose download manager can only fetch a link.
+app.get('/api/photos/zip', (req, res) => zipIds(req, res, req.query.ids));
 app.get('/api/photos/:id', (req, res) => {
   const p = visiblePhoto(req, req.params.id);
   if (!p) return res.status(404).json({ error: 'Not found' });
@@ -540,8 +556,9 @@ async function sendZip(res, rows, filename) {
 }
 const zipName = (name) => `${String(name).replace(/[\\/:]/g, '-').replace(/[*?"<>|\x00-\x1f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Picturd'}.zip`;
 // ids come from a form post (so the browser shows its own download progress) or JSON.
-app.post('/api/photos/zip', express.urlencoded({ extended: false, limit: '2mb' }), async (req, res) => {
-  const ids = [...new Set(String(req.body.ids || '').split(',').concat(Array.isArray(req.body.ids) ? req.body.ids : []).map(Number).filter(Boolean))];
+app.post('/api/photos/zip', express.urlencoded({ extended: false, limit: '2mb' }), (req, res) => zipIds(req, res, req.body.ids));
+async function zipIds(req, res, raw) {
+  const ids = [...new Set(String(raw || '').split(',').concat(Array.isArray(raw) ? raw : []).map(Number).filter(Boolean))];
   if (!ids.length) return res.status(400).json({ error: 'No items chosen' });
   if (ids.length > MAX_ZIP_ITEMS) return res.status(400).json({ error: `At most ${MAX_ZIP_ITEMS.toLocaleString('en-US')} items per download` });
   const st = db.prepare(`SELECT p.* FROM photos p WHERE p.id = ? AND (${LIVE} OR ${ALBUM_VISIBLE})`);
@@ -549,7 +566,7 @@ app.post('/api/photos/zip', express.urlencoded({ extended: false, limit: '2mb' }
     .sort((a, b) => (a.taken_at < b.taken_at ? -1 : a.taken_at > b.taken_at ? 1 : a.id - b.id));
   if (!rows.length) return res.status(404).json({ error: 'Not found' });
   await sendZip(res, rows, zipName(`Picturd ${rows.length} ${rows.length === 1 ? 'item' : 'items'}`));
-});
+}
 app.get('/api/albums/:id/zip', async (req, res) => {
   const a = albumRole(req, req.params.id)?.album;
   if (!a) return res.status(404).json({ error: 'Not found' });

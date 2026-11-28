@@ -259,6 +259,11 @@ test('download several items as a zip, and a whole album', async () => {
   assert.equal(entries[1].crc, require('zlib').crc32(fs.readFileSync(b)) >>> 0);
   // Someone else's items are left out.
   assert.equal((await sam.json('POST', '/api/photos/zip', { ids })).status, 404);
+  // The Android app fetches the same zip as a plain link.
+  const g = await zac.req('GET', `/api/photos/zip?ids=${ids.join(',')}`);
+  assert.equal(g.status, 200);
+  assert.equal(readZip(Buffer.from(await g.arrayBuffer())).length, 2);
+  assert.equal((await sam.req('GET', `/api/photos/zip?ids=${ids.join(',')}`)).status, 404);
 
   const album = await zac.post('/api/albums', { name: 'Spring / 2021', photoIds: ids });
   const ar = await zac.req('GET', `/api/albums/${album.id}/zip`);
