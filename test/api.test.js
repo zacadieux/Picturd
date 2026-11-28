@@ -7,6 +7,7 @@ const { execFileSync } = require('child_process');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'picturd-test-'));
 process.env.DATA_DIR = path.join(tmp, 'data');
+process.env.PICTURD_DRIVES_ROOT = path.join(tmp, 'no-drives-mounted');
 const sharp = require('sharp');
 const app = require('../src/server');
 
@@ -237,6 +238,11 @@ test('sessions: list devices, sign out one or all others', async () => {
   await zac.post('/api/me/sessions/sign-out-others');
   assert.equal((await phone.json('GET', '/api/me')).status, 401);
   assert.equal((await zac.get('/api/me/sessions')).sessions.length, 1);
+  // Nothing mounted yet: the picker gets a 'missing' answer it can explain, not an error.
+  const pick = await zac.json('GET', `/api/drives/folders?path=${encodeURIComponent(process.env.PICTURD_DRIVES_ROOT)}`);
+  assert.equal(pick.status, 200);
+  assert.equal(pick.body.missing, true);
+  assert.deepEqual(pick.body.folders, []);
   const srv = await zac.get('/api/server');
   assert.equal(srv.version, require('../package.json').version);
   assert.equal((await sam.json('GET', '/api/server')).status, 403);

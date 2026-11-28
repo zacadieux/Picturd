@@ -26,16 +26,21 @@ function resolveDrivePath(p) {
 /** Folder picker: the allowed roots, or the sub-folders of one folder inside them. */
 function listFolders(p) {
   if (!p) {
-    return { path: null, parent: null, folders: ROOTS.map((r) => ({ name: r, path: r, exists: fs.existsSync(r) })) };
+    return { path: null, parent: null, roots: ROOTS, folders: ROOTS.map((r) => ({ name: r, path: r, exists: fs.existsSync(r) })) };
   }
+  // A drives root that doesn't exist yet just means nothing has been mounted: not an error.
+  const asRoot = ROOTS.find((r) => r === path.resolve(String(p).trim()));
+  if (asRoot && !fs.existsSync(asRoot)) return { path: asRoot, parent: ROOTS.length > 1 ? '' : null, root: true, missing: true, folders: [], media: 0, roots: ROOTS };
   const real = resolveDrivePath(p);
-  const folders = fs.readdirSync(real, { withFileTypes: true })
-    .filter((e) => (e.isDirectory() || e.isSymbolicLink()) && !e.name.startsWith('.'))
+  const entries = fs.readdirSync(real, { withFileTypes: true });
+  const folders = entries
+    .filter((e) => (e.isDirectory() || e.isSymbolicLink()) && !e.name.startsWith('.') && e.name !== '@eaDir' && e.name !== '#recycle')
     .map((e) => ({ name: e.name, path: path.join(real, e.name) }))
     .filter((f) => { try { return fs.statSync(f.path).isDirectory(); } catch { return false; } })
-    .sort((a, b) => a.name.localeCompare(b.name));
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  const media = entries.filter((e) => e.isFile() && isSupported(e.name)).length; // directly in this folder
   const isRoot = ROOTS.some((r) => { try { return fs.realpathSync(r) === real; } catch { return false; } });
-  return { path: real, parent: isRoot ? '' : path.dirname(real), folders };
+  return { path: real, parent: isRoot ? (ROOTS.length > 1 ? '' : null) : path.dirname(real), root: isRoot, folders, media, roots: ROOTS };
 }
 
 // ---------- Scanning ----------

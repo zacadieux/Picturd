@@ -45,16 +45,17 @@ All of these are optional.
 
 Picturd can index folders that already hold photos and videos, such as a NAS share, a USB disk or an old backup. It reads them in place: nothing is copied or changed, and only thumbnails are stored in Picturd's volume.
 
-1. In the stack, mount each folder under `/drives`, read-only:
+1. Picturd runs in Docker, so it only sees folders mounted into the container under `/drives`. The stack file mounts the host's `/mnt` (disks and NAS shares) and `/media` (USB drives) there, read-only, by default:
    ```yaml
        volumes:
          - picturd-data:/data
-         - /mnt/nas/photos:/drives/nas-photos:ro
-         - /media/usb-backup/Pictures:/drives/usb-backup:ro
+         - /mnt:/drives/mnt:ro
+         - /media:/drives/media:ro
+         # - /volume1/photo:/drives/photo:ro   # Synology, or any other folder
    ```
-   Then click **Update the stack**.
+   If your photos live somewhere else, add a line for that folder, then click **Update the stack**. If you made the stack in the Web editor before version 0.4.2, add the two lines above yourself. A USB disk plugged in after the container started shows up after a restart of the stack.
 2. In Picturd, open the account menu and choose **Drives** (under Admin).
-3. Click **Add drive** and pick the folder. Give it a name, choose how often to rescan (manual, every 15 minutes, hourly, every 6 hours, daily or weekly), and tick who can see it.
+3. Click **Add drive** and browse to the folder (or type its path, like `/drives/mnt/nas/photos`). The window shows which folder will be added and how many photos are directly inside. Give it a name, choose how often to rescan (manual, every 15 minutes, hourly, every 6 hours, daily or weekly), and tick who can see it.
 4. The first scan starts right away. Its progress shows on the page.
 
 Each person sees the drives they've been given in their sidebar, timeline, search and albums. You can also change a person's drives from **Settings → Users**, using **Drive access**.

@@ -27,7 +27,7 @@ const ICON = {
 const COLORS = ['#1f7a78', '#c2453d', '#e07a2f', '#7a5cc2', '#2f6fd6', '#3f8f4a', '#b8407e', '#5d6b73'];
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const plural = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`;
+const plural = (n, w, many) => `${n.toLocaleString()} ${n === 1 ? w : many || w + 's'}`;
 
 async function api(url, opts = {}) {
   const json = opts.body && !(opts.body instanceof FormData);
@@ -908,19 +908,48 @@ async function driveModal(d, users, roots) {
   const showErr = (m) => { err.textContent = m; err.hidden = false; };
   $('[data-cancel]', body).onclick = closeModal;
 
+  // Folder picker: breadcrumbs, the folders inside, and the folder that will be added.
   async function browse(p) {
     const picker = $('#picker', body);
     try {
       const r = await api(`/api/drives/folders?path=${encodeURIComponent(p || '')}`);
-      folder = r.path || '';
-      if (!form.name.dataset.touched) form.name.value = r.parent === '' || !folder ? '' : folder.split('/').filter(Boolean).pop() || '';
-      picker.innerHTML = `<div class="crumb">${r.path ? `<button type="button" data-go="${esc(r.parent ?? '')}">← Up</button><span>${esc(r.path)}</span>` : '<span>Choose a mounted folder</span>'}</div>
-        <div class="list">${r.folders.map((f) => `<button type="button" data-go="${esc(f.path)}" ${f.exists === false ? 'disabled' : ''}>${ICON.folder}<span>${esc(f.name)}</span>${f.exists === false ? '<small class="muted">(not mounted)</small>' : ''}</button>`).join('') || '<div class="empty-f">No sub-folders. Use this folder, or go up.</div>'}</div>`;
+      folder = r.path && !r.missing ? r.path : '';
+      if (!form.name.dataset.touched) form.name.value = !folder || r.root ? '' : folder.split('/').filter(Boolean).pop() || '';
+      const root = (r.roots || roots).find((x) => r.path && (r.path === x || r.path.startsWith(x + '/'))) || '';
+      const parts = r.path ? r.path.slice(root.length).split('/').filter(Boolean) : [];
+      const crumbs = r.path ? [`<button type="button" data-go="${esc(root)}">${ICON.drive}${esc(root)}</button>`,
+        ...parts.map((name, i) => `<span class="sep">/</span>${i === parts.length - 1 ? `<b>${esc(name)}</b>` : `<button type="button" data-go="${esc(root + '/' + parts.slice(0, i + 1).join('/'))}">${esc(name)}</button>`}`)].join('')
+        : '<span>Choose where to look</span>';
+      const nothingMounted = r.missing || (r.root && !r.folders.length && !r.media);
+      picker.innerHTML = `<div class="crumb">${r.parent != null ? `<button type="button" class="up" data-go="${esc(r.parent)}" title="Up one folder">←</button>` : ''}${crumbs}</div>
+        ${nothingMounted ? mountHelp(root || roots[0]) : `<div class="list">${r.folders.map((f) => `<button type="button" data-go="${esc(f.path)}" ${f.exists === false ? 'disabled' : ''}>${ICON.folder}<span>${esc(f.name)}</span>${f.exists === false ? '<small class="muted">not mounted</small>' : '<small class="chev">›</small>'}</button>`).join('')
+          || '<div class="empty-f">No folders inside. You can add this folder itself.</div>'}</div>`}
+        ${folder && !nothingMounted ? `<div class="chosen">${ICON.check}<div><b>Add <code>${esc(folder)}</code></b><small>${r.media ? `${plural(r.media, 'photo or video', 'photos and videos')} directly in this folder, ` : ''}${r.folders.length ? `${plural(r.folders.length, 'sub-folder')}, all included. To add just one of them, open it above.` : 'No sub-folders.'}</small></div></div>` : ''}
+        <div class="typed"><input type="text" placeholder="Or type a path, e.g. ${esc((roots[0] || '/drives') + '/nas/photos')}" spellcheck="false" autocapitalize="none"><button type="button" class="btn ghost" data-typed>Go</button></div>`;
+      const cr = $('.crumb', picker); cr.scrollLeft = cr.scrollWidth; // keep the current folder in view
       err.hidden = true;
     } catch (ex) { showErr(ex.message); }
   }
+  // Shown when the drives folder in the container is empty: Docker only exposes what's mounted.
+  function mountHelp(root) {
+    return `<div class="mount-help"><b>No drives are mounted yet</b>
+      <p>Picturd runs in Docker, so it can only see folders you mount into the container under <code>${esc(root)}</code>. In Portainer, open the Picturd stack, add your folders under <code>volumes:</code>, and click <b>Update the stack</b>:</p>
+      <pre>volumes:
+  - picturd-data:/data
+  - /mnt:${esc(root)}/mnt:ro          # disks and NAS shares
+  - /media:${esc(root)}/media:ro      # USB drives
+  # - /volume1/photo:${esc(root)}/photo:ro   (Synology)</pre>
+      <p class="muted small">The new stack file already includes the <code>/mnt</code> and <code>/media</code> lines. Then come back here and pick a folder.</p>
+      <button type="button" class="btn" data-go="${esc(root)}">${ICON.scan}Check again</button></div>`;
+  }
   if (!d) {
-    $('#picker', body).onclick = (e) => { const b = e.target.closest('[data-go]'); if (b) browse(b.dataset.go); };
+    $('#picker', body).onclick = (e) => {
+      if (e.target.closest('[data-typed]')) { const v = $('.typed input', body).value.trim(); if (v) browse(v); return; }
+      const b = e.target.closest('[data-go]'); if (b) browse(b.dataset.go);
+    };
+    $('#picker', body).addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && e.target.matches('.typed input')) { e.preventDefault(); const v = e.target.value.trim(); if (v) browse(v); }
+    });
     form.name.addEventListener('input', () => (form.name.dataset.touched = '1'));
     browse(roots.length === 1 ? roots[0] : '');
   }
@@ -936,7 +965,7 @@ async function driveModal(d, users, roots) {
     try {
       if (d) await api(`/api/drives/${d.id}`, { method: 'PATCH', body: { ...body_, enabled: form.enabled.checked } });
       else {
-        if (!folder) return showErr('Open the folder you want to add first.');
+        if (!folder) return showErr('Pick a folder first: open it in the list above.');
         await api('/api/drives', { method: 'POST', body: { ...body_, path: folder } });
       }
       closeModal(); toast(d ? 'Drive saved' : 'Drive added. Scanning now.'); renderDrives(); loadDriveNav();
