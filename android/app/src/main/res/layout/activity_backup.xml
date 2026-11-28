@@ -47,7 +47,7 @@
                     android:visibility="gone" />
             </LinearLayout>
 
-            <TextView style="@style/Picturd.Section" android:text="Save to" />
+            <TextView style="@style/PicturdSection" android:text="Save to" />
             <RadioGroup
                 android:id="@+id/targets"
                 android:layout_width="match_parent" android:layout_height="wrap_content" />
@@ -56,13 +56,13 @@
                 android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:textAppearance="?attr/textAppearanceBodySmall" />
 
-            <TextView style="@style/Picturd.Section" android:text="Phone folders" />
+            <TextView style="@style/PicturdSection" android:text="Phone folders" />
             <LinearLayout
                 android:id="@+id/folders"
                 android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:orientation="vertical" />
 
-            <TextView style="@style/Picturd.Section" android:text="What to back up" />
+            <TextView style="@style/PicturdSection" android:text="What to back up" />
             <RadioGroup
                 android:id="@+id/since"
                 android:layout_width="match_parent" android:layout_height="wrap_content">
@@ -80,7 +80,7 @@
                 android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:text="Include videos" />
 
-            <TextView style="@style/Picturd.Section" android:text="When" />
+            <TextView style="@style/PicturdSection" android:text="When" />
             <com.google.android.material.materialswitch.MaterialSwitch
                 android:id="@+id/wifi"
                 android:layout_width="match_parent" android:layout_height="wrap_content"
@@ -90,7 +90,7 @@
                 android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:text="Only while charging" />
 
-            <TextView style="@style/Picturd.Section" android:text="Account" />
+            <TextView style="@style/PicturdSection" android:text="Account" />
             <TextView
                 android:id="@+id/account"
                 android:layout_width="match_parent" android:layout_height="wrap_content"

@@ -5,7 +5,7 @@
         <item name="android:windowBackground">@color/bg</item>
     </style>
     <style name="Theme.Picturd.Web" parent="Theme.Picturd" />
-    <style name="Picturd.Section">
+    <style name="PicturdSection">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:layout_marginTop">24dp</item>
