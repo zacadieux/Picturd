@@ -5,6 +5,8 @@ const { db } = require('./db');
 const { indexDriveFile, isSupported, removePhotoFiles } = require('./ingest');
 
 // Folders an admin may add as drives must live under one of these roots.
+// Files indexed at once during a scan. Thumbnailing is the slow part; 2-3 keeps a NAS busy without starving uploads.
+const SCAN_CONCURRENCY = Math.max(1, Math.min(8, +process.env.SCAN_CONCURRENCY || 3));
 const ROOTS = (process.env.PICTURD_DRIVES_ROOT || '/drives').split(',').map((r) => r.trim()).filter(Boolean).map((r) => path.resolve(r));
 
 function within(child, parent) {
@@ -48,7 +50,27 @@ const progress = new Map(); // sourceId -> live progress of a running or queued 
 const queue = [];
 let running = false;
 
-function scanStatus(id) { return progress.get(id) || null; }
+function scanStatus(id) {
+  const p = progress.get(id);
+  if (!p) return null;
+  const { cancel, ...pub } = p;
+  return pub;
+}
+
+/** Stop a queued or running scan. What was indexed so far is kept; nothing is removed. */
+function cancelScan(id) {
+  const p = progress.get(id);
+  if (!p) return false;
+  const i = queue.indexOf(id);
+  if (i >= 0) { // not started yet: just drop it
+    queue.splice(i, 1);
+    progress.delete(id);
+    return true;
+  }
+  p.cancel = true;
+  p.state = 'stopping';
+  return true;
+}
 
 function requestScan(id) {
   if (progress.has(id)) return progress.get(id);
@@ -95,7 +117,9 @@ async function scanSource(id, p) {
   const del = db.prepare('DELETE FROM photos WHERE id = ?');
 
   const unreadable = []; // folders we couldn't list: keep what's indexed under them
+  const inflight = new Set();
   for await (const full of walk(src.path, src.path, unreadable)) {
+    if (p.cancel) break;
     const rel = path.relative(src.path, full);
     seen.add(rel); // even if stat fails below, the file is there: don't drop it from the index
     let stat;
@@ -104,20 +128,30 @@ async function scanSource(id, p) {
     const old = known.get(rel);
     if (old && old.size === stat.size && Math.abs((old.file_mtime || 0) - stat.mtimeMs) < 1) continue;
     p.current = rel;
-    try {
-      if (old) {
-        // Changed on disk: re-read it, keeping the same row so favorites and albums survive.
-        await indexDriveFile(id, src.path, rel, stat, old.id);
-        p.updated++;
-      } else {
-        await indexDriveFile(id, src.path, rel, stat);
-        p.added++;
+    const task = (async () => {
+      try {
+        if (old) {
+          // Changed on disk: re-read it, keeping the same row so favorites and albums survive.
+          await indexDriveFile(id, src.path, rel, stat, old.id);
+          p.updated++;
+        } else {
+          await indexDriveFile(id, src.path, rel, stat);
+          p.added++;
+        }
+      } catch (e) {
+        p.errors++; p.lastError = `${rel}: ${e.message}`;
       }
-    } catch (e) {
-      p.errors++; p.lastError = `${rel}: ${e.message}`;
-    }
+    })();
+    inflight.add(task); task.finally(() => inflight.delete(task));
+    if (inflight.size >= SCAN_CONCURRENCY) await Promise.race(inflight);
   }
+  await Promise.all(inflight);
   p.current = null;
+  if (p.cancel) {
+    // Stopped part-way: we haven't seen every file, so don't remove anything.
+    const done = [`${p.found} items checked`, p.added && `${p.added} new`, p.updated && `${p.updated} updated`].filter(Boolean);
+    return finish(`stopped: ${done.join(', ')} before the scan was stopped`);
+  }
 
   // Files that disappeared. If nothing at all was found but we had items, the drive is
   // probably unmounted or empty by accident: keep the index rather than wiping it.
@@ -142,4 +176,4 @@ function startScheduler() {
   setInterval(tick, 60e3).unref();
 }
 
-module.exports = { ROOTS, resolveDrivePath, listFolders, requestScan, scanStatus, startScheduler };
+module.exports = { ROOTS, resolveDrivePath, listFolders, requestScan, scanStatus, cancelScan, startScheduler };

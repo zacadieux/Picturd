@@ -22,6 +22,7 @@ const ICON = {
   user: '<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>',
   palette: '<svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.6-.8 1.6-1.6 0-1.2-1-1.4-1-2.4 0-.9.7-1.5 1.6-1.5H17a4 4 0 0 0 4-4c0-4.7-4-8.5-9-8.5z"/><path d="M7.5 11h.01M10 7.5h.01M14.5 7.5h.01"/></svg>',
   lock: '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
+  stop: '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>',
   scan: '<svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4"/></svg>',
 };
 const COLORS = ['#1f7a78', '#c2453d', '#e07a2f', '#7a5cc2', '#2f6fd6', '#3f8f4a', '#b8407e', '#5d6b73'];
@@ -375,6 +376,25 @@ view.addEventListener('click', (e) => {
     syncSelection();
   } else openViewer(id);
 });
+// Touch screens have no hover, so the select circle never shows: press and hold a tile to start selecting.
+let pressTimer = null, pressStart = null, suppressClick = false;
+view.addEventListener('touchstart', (e) => {
+  const tile = e.target.closest('.tile'); if (!tile || e.touches.length > 1) return;
+  pressStart = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+  pressTimer = setTimeout(() => {
+    const id = +tile.dataset.id;
+    state.selected.has(id) ? state.selected.delete(id) : state.selected.add(id);
+    state.lastClicked = id; suppressClick = true;
+    navigator.vibrate?.(15);
+    syncSelection();
+  }, 450);
+}, { passive: true });
+view.addEventListener('touchmove', (e) => {
+  if (pressTimer && pressStart && Math.hypot(e.touches[0].clientX - pressStart.x, e.touches[0].clientY - pressStart.y) > 10) { clearTimeout(pressTimer); pressTimer = null; }
+}, { passive: true });
+view.addEventListener('touchend', () => { clearTimeout(pressTimer); pressTimer = null; }, { passive: true });
+view.addEventListener('contextmenu', (e) => { if (e.target.closest('.tile') && matchMedia('(pointer: coarse)').matches) e.preventDefault(); });
+view.addEventListener('click', (e) => { if (suppressClick) { suppressClick = false; e.stopImmediatePropagation(); e.preventDefault(); } }, true);
 function selectRange(a, b) {
   const ia = state.photos.findIndex((p) => p.id === a), ib = state.photos.findIndex((p) => p.id === b);
   const [s, e] = ia < ib ? [ia, ib] : [ib, ia];
@@ -851,26 +871,27 @@ async function renderDrives() {
   const [{ drives, roots }, { users }] = await Promise.all([api('/api/drives'), api('/api/users')]);
   if (token !== state.route) return;
   const userById = new Map(users.map((u) => [u.id, u]));
-  const statusClass = (st) => (!st ? '' : st.startsWith('error') ? 'err' : st.startsWith('warning') ? 'warn' : '');
+  const statusClass = (st) => (!st ? '' : st.startsWith('error') ? 'err' : st.startsWith('warning') || st.startsWith('stopped') ? 'warn' : '');
   view.innerHTML = `<div class="page-head"><h1>Drives</h1><div class="sub">Folders Picturd indexes in place. Files stay where they are and are never changed.</div>
       <div class="actions"><button class="btn primary" id="addDrive">${ICON.plus}Add drive</button></div></div>
     <div class="cards">
       ${drives.map((d) => {
         const busy = d.scan;
         const dot = busy ? 'busy' : !d.enabled ? '' : d.online ? 'on' : 'off';
-        const state_ = busy ? (busy.state === 'queued' ? 'Waiting to scan…' : `Scanning… ${busy.found.toLocaleString()} found, ${busy.added} new${busy.updated ? `, ${busy.updated} updated` : ''}${busy.current ? ` · ${esc(busy.current)}` : ''}`)
+        const state_ = busy ? (busy.state === 'queued' ? 'Waiting to scan…' : busy.state === 'stopping' ? 'Stopping… keeping what was indexed so far' : `Scanning… ${busy.found.toLocaleString()} found, ${busy.added} new${busy.updated ? `, ${busy.updated} updated` : ''}${busy.current ? ` · ${esc(busy.current)}` : ''}`)
           : !d.enabled ? 'Disabled: hidden from everyone and not scanned' : !d.online ? 'Folder not found. Check that the drive is mounted into the container.' : '';
         return `<div class="card drive-card" data-id="${d.id}">
           <div class="drive-top"><div class="drive-icon">${ICON.drive}</div>
             <div class="info"><b>${esc(d.name)}</b><code>${esc(d.path)}</code></div>
             <div class="drive-actions">
-              <button class="btn" data-act="scan" ${busy || !d.enabled ? 'disabled' : ''}>${ICON.scan}Scan now</button>
+              ${busy ? `<button class="btn danger-ghost" data-act="stop" ${busy.state === 'stopping' ? 'disabled' : ''}>${ICON.stop}${busy.state === 'queued' ? 'Cancel' : 'Stop scan'}</button>`
+                : `<button class="btn" data-act="scan" ${!d.enabled ? 'disabled' : ''}>${ICON.scan}Scan now</button>`}
               <button class="btn ghost" data-act="edit">Edit</button>
             </div></div>
           <div class="drive-meta"><span><i class="dot ${dot}"></i>${busy ? 'Scanning' : !d.enabled ? 'Disabled' : d.online ? 'Online' : 'Offline'}</span>
             <span>${plural(d.photos, 'photo')} · ${plural(d.videos, 'video')} · ${fmtSize(d.bytes)}</span>
             <span>Rescan: ${intervalLabel(d.scan_interval_min)}</span><span>Last scan: ${timeAgo(d.last_scan_at)}</span></div>
-          ${state_ ? `<div class="drive-status ${busy ? '' : 'warn'}">${state_}</div>` : d.last_scan_status ? `<div class="drive-status ${statusClass(d.last_scan_status)}">${esc(d.last_scan_status.replace(/^ok: /, ''))}</div>` : ''}
+          ${state_ ? `<div class="drive-status ${busy ? '' : 'warn'}">${state_}</div>` : d.last_scan_status ? `<div class="drive-status ${statusClass(d.last_scan_status)}">${esc(d.last_scan_status.replace(/^(ok|stopped): /, ''))}</div>` : ''}
           <div class="chips"><span class="muted small" style="margin-right:4px">Access:</span>${d.user_ids.length ? d.user_ids.map((id) => userById.get(id)).filter(Boolean).map((u) => `<span class="chip-user">${avatarHtml(u)}${esc(u.display_name)}</span>`).join('') : '<span class="muted small">Nobody yet</span>'}</div>
         </div>`;
       }).join('') || `<div class="card help-box"><h2>No drives yet</h2>
@@ -884,6 +905,7 @@ async function renderDrives() {
     const d = drives.find((x) => x.id === +b.closest('.drive-card').dataset.id);
     try {
       if (b.dataset.act === 'scan') { await api(`/api/drives/${d.id}/scan`, { method: 'POST' }); renderDrives(); }
+      if (b.dataset.act === 'stop') { b.disabled = true; await api(`/api/drives/${d.id}/scan/stop`, { method: 'POST' }); toast('Stopping the scan. Everything indexed so far is kept.'); renderDrives(); loadDriveNav(); }
       if (b.dataset.act === 'edit') driveModal(d, users, roots);
     } catch (ex) { toast(ex.message); }
   };
@@ -1018,7 +1040,7 @@ function promptModal(title, placeholder, value = '', type = 'text') {
 function showShortcuts() {
   $('#modalBody').innerHTML = `<h2>Keyboard shortcuts</h2><div class="keys">
     <kbd>/</kbd><span>Search</span><kbd>u</kbd><span>Upload</span><kbd>Shift</kbd><span>+ click to select a range</span><kbd>Esc</kbd><span>Close viewer or clear selection</span>
-    <kbd>← →</kbd><span>Previous / next in viewer</span><kbd>Space</kbd><span>Play / pause video</span><kbd>i</kbd><span>Info panel</span><kbd>f</kbd><span>Favorite</span><kbd>Del</kbd><span>Move to trash</span><kbd>?</kbd><span>This list</span></div>
+    <kbd>← →</kbd><span>Previous / next in viewer</span><kbd>Space</kbd><span>Play / pause video</span><kbd>i</kbd><span>Info panel</span><kbd>z</kbd><span>Zoom (or double-click, scroll, pinch)</span><kbd>s</kbd><span>Slideshow</span><kbd>Ctrl A</kbd><span>Select everything loaded</span><kbd>f</kbd><span>Favorite</span><kbd>Del</kbd><span>Move to trash</span><kbd>?</kbd><span>This list</span></div>
     <div class="row"><button class="btn primary" data-close>Done</button></div>`;
   openModal();
   $('[data-close]', $('#modalBody')).onclick = closeModal;
@@ -1039,6 +1061,7 @@ function openViewer(id) {
 function stopVideo() { vVideo.pause(); vVideo.removeAttribute('src'); vVideo.load(); }
 function closeViewer(fromRoute) {
   if (viewer.hidden) return;
+  stopSlideshow(); resetZoom();
   viewer.hidden = true; vImg.removeAttribute('src'); stopVideo();
   document.body.style.overflow = '';
   if (!fromRoute && history.state?.viewer) history.back();
@@ -1048,6 +1071,8 @@ window.addEventListener('popstate', () => { if (!viewer.hidden) { viewer.hidden 
 
 function showItem() {
   const p = state.photos[vIndex]; if (!p) return;
+  resetZoom();
+  $('#vZoom').hidden = p.media_type === 'video';
   const isVideo = p.media_type === 'video';
   viewer.classList.toggle('video', isVideo);
   $('#vUnsupported').hidden = true;
@@ -1079,6 +1104,7 @@ function showItem() {
   if (!$('#vInfoPanel').hidden) renderInfo(p);
   view.querySelector(`.tile[data-id="${p.id}"]`)?.scrollIntoView({ block: 'nearest' });
 }
+vVideo.addEventListener('ended', () => { if (slideshow) step(1); });
 vVideo.addEventListener('error', () => { if (vVideo.getAttribute('src')) { vVideo.hidden = true; $('#vUnsupported').hidden = false; } });
 
 async function step(d) {
@@ -1157,27 +1183,120 @@ $('#vRestore').onclick = async () => {
   toast(`Restored ${p.original_name}`);
   dropFromViewer(p);
 };
+// ---------- Zoom and pan (photos) ----------
+// Double-click / double-tap or Z toggles zoom; the mouse wheel and pinch zoom smoothly; drag to pan.
+// When zoomed in past the preview's size, the original is loaded for full detail.
+const zoom = { s: 1, x: 0, y: 0 };
+const BROWSER_IMG = /^image\/(jpeg|png|webp|gif|avif)$/;
+function applyZoom() {
+  vImg.style.transform = zoom.s > 1 ? `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.s})` : '';
+  viewer.classList.toggle('zoomed', zoom.s > 1);
+  $('#vZoom').classList.toggle('on', zoom.s > 1);
+}
+function clampPan() {
+  const r = vImg.getBoundingClientRect(), w = r.width / zoom.s, h = r.height / zoom.s;
+  const mx = Math.max(0, (w * zoom.s - innerWidth) / 2 + 40), my = Math.max(0, (h * zoom.s - innerHeight) / 2 + 40);
+  zoom.x = Math.max(-mx, Math.min(mx, zoom.x)); zoom.y = Math.max(-my, Math.min(my, zoom.y));
+}
+function zoomTo(s, cx = innerWidth / 2, cy = innerHeight / 2) {
+  const p = state.photos[vIndex]; if (!p || p.media_type === 'video') return;
+  s = Math.max(1, Math.min(6, s));
+  const st = vImg.parentElement.getBoundingClientRect();
+  const ox = cx - (st.left + st.width / 2), oy = cy - (st.top + st.height / 2);
+  // keep the point under the cursor in place
+  zoom.x = ox - ((ox - zoom.x) * s) / zoom.s; zoom.y = oy - ((oy - zoom.y) * s) / zoom.s;
+  zoom.s = s;
+  if (s === 1) { zoom.x = 0; zoom.y = 0; } else clampPan();
+  applyZoom();
+  if (s > 1.5 && !vImg.dataset.full && BROWSER_IMG.test(p.mime || '') && Math.max(p.width, p.height) > 2048) {
+    vImg.dataset.full = '1';
+    const full = new Image(); full.src = `/media/original/${p.id}?v=${p.v || ''}`;
+    full.onload = () => { if (state.photos[vIndex]?.id === p.id) vImg.src = full.src; };
+  }
+}
+function resetZoom() { zoom.s = 1; zoom.x = 0; zoom.y = 0; delete vImg.dataset.full; applyZoom(); }
+function toggleZoom(cx, cy) { zoomTo(zoom.s > 1 ? 1 : 2.5, cx, cy); }
+$('#vZoom').onclick = () => toggleZoom();
+vImg.addEventListener('dblclick', (e) => toggleZoom(e.clientX, e.clientY));
+$('#vStage').addEventListener('wheel', (e) => {
+  if (vImg.hidden) return;
+  e.preventDefault();
+  zoomTo(zoom.s * Math.exp(-e.deltaY * 0.0022), e.clientX, e.clientY);
+}, { passive: false });
+let drag = null;
+vImg.addEventListener('pointerdown', (e) => { if (zoom.s <= 1 || e.pointerType === 'touch') return; drag = { x: e.clientX - zoom.x, y: e.clientY - zoom.y }; vImg.setPointerCapture(e.pointerId); e.preventDefault(); });
+vImg.addEventListener('pointermove', (e) => { if (!drag) return; zoom.x = e.clientX - drag.x; zoom.y = e.clientY - drag.y; clampPan(); applyZoom(); });
+vImg.addEventListener('pointerup', () => { drag = null; });
+vImg.addEventListener('dragstart', (e) => e.preventDefault());
+// Touch: pinch to zoom, one finger to pan when zoomed, double-tap to toggle.
+let pinch = null, lastTap = 0, pan1 = null;
+vImg.addEventListener('touchstart', (e) => {
+  if (e.touches.length === 2) {
+    const [a, b] = e.touches;
+    pinch = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), s: zoom.s, cx: (a.clientX + b.clientX) / 2, cy: (a.clientY + b.clientY) / 2 };
+  } else if (e.touches.length === 1) {
+    const now = Date.now();
+    if (now - lastTap < 300) { toggleZoom(e.touches[0].clientX, e.touches[0].clientY); lastTap = 0; return; }
+    lastTap = now;
+    if (zoom.s > 1) pan1 = { x: e.touches[0].clientX - zoom.x, y: e.touches[0].clientY - zoom.y };
+  }
+}, { passive: true });
+vImg.addEventListener('touchmove', (e) => {
+  if (pinch && e.touches.length === 2) {
+    const [a, b] = e.touches;
+    zoomTo(pinch.s * (Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) / pinch.d), pinch.cx, pinch.cy);
+  } else if (pan1 && e.touches.length === 1) {
+    zoom.x = e.touches[0].clientX - pan1.x; zoom.y = e.touches[0].clientY - pan1.y; clampPan(); applyZoom();
+  }
+}, { passive: true });
+vImg.addEventListener('touchend', (e) => { if (e.touches.length < 2) pinch = null; if (!e.touches.length) pan1 = null; }, { passive: true });
+
+// ---------- Slideshow ----------
+let slideshow = null;
+const SLIDE_MS = 4000;
+function stopSlideshow() {
+  if (!slideshow) return;
+  clearInterval(slideshow); slideshow = null;
+  viewer.classList.remove('playing'); $('#vPlay').classList.remove('on');
+  $('#vPlay').title = 'Slideshow (S)';
+}
+function toggleSlideshow() {
+  if (slideshow) return stopSlideshow();
+  resetZoom();
+  viewer.classList.add('playing'); $('#vPlay').classList.add('on');
+  $('#vPlay').title = 'Stop slideshow (S)';
+  toast('Slideshow started. Press S or Esc to stop.');
+  slideshow = setInterval(async () => {
+    const p = state.photos[vIndex];
+    if (p?.media_type === 'video' && !vVideo.paused && !vVideo.ended) return; // let videos finish
+    if (vIndex >= state.photos.length - 1 && !state.next) { vIndex = -1; }
+    await step(1);
+  }, SLIDE_MS);
+}
+$('#vPlay').onclick = toggleSlideshow;
+
 // Hide controls after a moment of no mouse movement.
 let idleTimer;
 function poke() { viewer.classList.remove('idle'); clearTimeout(idleTimer); idleTimer = setTimeout(() => viewer.classList.add('idle'), 2800); }
 viewer.addEventListener('mousemove', poke);
 // Swipe on touch screens (not while scrubbing a video).
 let touchX = null;
-viewer.addEventListener('touchstart', (e) => { touchX = e.target === vVideo ? null : e.touches[0].clientX; poke(); }, { passive: true });
-viewer.addEventListener('touchend', (e) => { if (touchX == null) return; const dx = e.changedTouches[0].clientX - touchX; if (Math.abs(dx) > 50) step(dx < 0 ? 1 : -1); touchX = null; });
+viewer.addEventListener('touchstart', (e) => { touchX = e.target === vVideo || zoom.s > 1 || e.touches.length > 1 ? null : e.touches[0].clientX; poke(); }, { passive: true });
+viewer.addEventListener('touchend', (e) => { if (touchX == null || zoom.s > 1) return; const dx = e.changedTouches[0].clientX - touchX; if (Math.abs(dx) > 50) step(dx < 0 ? 1 : -1); touchX = null; });
 
 document.addEventListener('keydown', (e) => {
   if (!state.user) return;
   if (e.key === 'Escape') {
     if (!$('#modal').hidden) { (modalEscape || closeModal)(); return; }
     if (!$('#datePop').hidden) { $('#datePop').hidden = true; return; }
-    if (!viewer.hidden) return closeViewer();
+    if (!viewer.hidden) { if (slideshow) return stopSlideshow(); if (zoom.s > 1) return resetZoom(); return closeViewer(); }
     if (state.selected.size) return clearSelection();
     return;
   }
   if (!$('#modal').hidden || e.target.matches('input, textarea, select')) return;
   if (viewer.hidden) {
     if (e.key === '/') { e.preventDefault(); $('#searchInput').focus(); }
+    else if ((e.ctrlKey || e.metaKey) && e.key === 'a' && state.photos.length && $('#groups')) { e.preventDefault(); state.photos.forEach((p) => state.selected.add(p.id)); syncSelection(); toast(`Selected ${plural(state.photos.length, 'item')}${state.next ? ' (scroll down to load more)' : ''}`); }
     else if (e.key === 'u') $('#fileInput').click();
     else if (e.key === '?') showShortcuts();
     return;
@@ -1187,6 +1306,10 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'ArrowLeft') step(-1);
   else if (e.key === ' ' && !vVideo.hidden && e.target !== vVideo) { e.preventDefault(); vVideo.paused ? vVideo.play() : vVideo.pause(); }
   else if (e.key === 'i') toggleInfo();
+  else if (e.key === 'z') toggleZoom();
+  else if (e.key === 's') toggleSlideshow();
+  else if ((e.key === '+' || e.key === '=') && vImg.hidden === false) zoomTo(Math.min(zoom.s * 1.5, 6));
+  else if (e.key === '-' && vImg.hidden === false) zoomTo(zoom.s / 1.5);
   else if (e.key === 'f') $('#vFav').click();
   else if (e.key === 'Delete') $('#vDelete').click();
   else if (e.key === '?') showShortcuts();

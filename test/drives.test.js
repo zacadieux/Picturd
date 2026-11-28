@@ -151,6 +151,33 @@ test('a folder that cannot be opened keeps its items instead of removing them', 
   assert.ok((await sam.get('/api/photos')).photos.some((p) => p.original_name === 'snow.jpg'));
 });
 
+test('a scan can be stopped part-way; what was indexed is kept and nothing is removed', async () => {
+  for (let i = 0; i < 6; i++) await jpeg(path.join(ROOT, 'work', `w${i}.jpg`), `2022:0${i + 1}:01 12:00:00`);
+  const real = fs.promises.stat;
+  fs.promises.stat = async (...a) => { await new Promise((r) => setTimeout(r, 150)); return real(...a); }; // slow drive
+  try {
+    const work = (await admin.post('/api/drives', { name: 'Work', path: path.join(ROOT, 'work'), user_ids: [samId], scan_interval_min: 0 })).id;
+    // A second scan request while one is queued or running is a no-op; a queued family scan can be cancelled.
+    await admin.post(`/api/drives/${family}/scan`);
+    assert.equal((await admin.get('/api/drives')).drives.find((x) => x.id === family).scan.state, 'queued');
+    await admin.post(`/api/drives/${family}/scan/stop`);
+    assert.equal((await admin.get('/api/drives')).drives.find((x) => x.id === family).scan, null, 'queued scan cancelled');
+    for (let i = 0; i < 50; i++) { const d = (await admin.get('/api/drives')).drives.find((x) => x.id === work); if (d.scan?.found >= 2) break; await new Promise((r) => setTimeout(r, 50)); }
+    assert.equal((await sam.call('POST', `/api/drives/${work}/scan/stop`)).status, 403);
+    const stopping = await admin.post(`/api/drives/${work}/scan/stop`);
+    assert.equal(stopping.scan.state, 'stopping');
+    const d = await waitForScan(admin, work);
+    assert.match(d.last_scan_status, /^stopped: /);
+    assert.ok(d.photos > 0 && d.photos < 6, `partial index, got ${d.photos}`);
+    // Rescan picks up the rest; nothing was lost.
+    fs.promises.stat = real;
+    await admin.post(`/api/drives/${work}/scan`);
+    const full = await waitForScan(admin, work);
+    assert.equal(full.photos, 6);
+    assert.equal((await admin.call('DELETE', `/api/drives/${work}`)).status, 200);
+  } finally { fs.promises.stat = real; }
+});
+
 test('an empty or unmounted drive keeps its index', async () => {
   const moved = path.join(tmp, 'family-away');
   fs.renameSync(path.join(ROOT, 'family'), moved);
