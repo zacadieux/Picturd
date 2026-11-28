@@ -16,7 +16,7 @@ const db = new Database(path.join(DATA_DIR, 'picturd.db'));
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
 
 const PHOTOS_TABLE = `
 CREATE TABLE photos (
@@ -221,6 +221,23 @@ if (db.pragma('user_version', { simple: true }) < 7) {
       );
     `);
     db.pragma('user_version = 7');
+  })();
+}
+// v7 -> v8: shared albums. Members can view, or also add their own photos (added_by).
+if (db.pragma('user_version', { simple: true }) < 8) {
+  db.transaction(() => {
+    db.exec(`
+      CREATE TABLE album_shares (
+        album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        can_add INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        PRIMARY KEY (album_id, user_id)
+      );
+      CREATE INDEX idx_album_shares_user ON album_shares(user_id);
+      ALTER TABLE album_photos ADD COLUMN added_by INTEGER REFERENCES users(id) ON DELETE CASCADE;  -- NULL = the album's owner
+    `);
+    db.pragma('user_version = 8');
   })();
 }
 // The timeline mixes uploads and drives, so it pages through all photos by date. Without this
