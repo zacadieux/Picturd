@@ -91,7 +91,16 @@ async function boot() {
   } catch (e) { showAuth('login'); }
 }
 
+// Inside the Android app, which adds window.PicturdApp: it has its own sign-in screen and backup settings.
+const phoneApp = window.PicturdApp || null;
+if (phoneApp) {
+  $('#phoneBackupBtn').hidden = false;
+  $('#phoneBackupBtn').onclick = () => phoneApp.openBackup();
+  $('#shortcutsBtn').hidden = true;
+}
+
 function showAuth(mode) {
+  if (phoneApp) return phoneApp.signedOut();
   state.user = null;
   document.documentElement.dataset.theme = 'system';
   document.documentElement.style.removeProperty('--tile-h');

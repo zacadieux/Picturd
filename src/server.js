@@ -79,6 +79,18 @@ app.post('/api/auth/login', auth.loginLimiter, (req, res) => {
   res.json({ user: auth.publicUser(u) });
 });
 
+// The Android app signs in here and gets a long-lived token for background backups.
+app.post('/api/auth/device', auth.loginLimiter, (req, res) => {
+  const u = db.prepare('SELECT * FROM users WHERE username = ?').get(String(req.body.username || '').trim());
+  const ok = auth.verifyPassword(String(req.body.password || ''), u?.password_hash);
+  if (!u || !ok) {
+    req.countAttempt();
+    return res.status(401).json({ error: 'Wrong username or password' });
+  }
+  req.clearAttempts();
+  res.json({ ...auth.createDeviceToken(u.id, req.body.device), user: auth.publicUser(u), version: VERSION });
+});
+
 app.post('/api/auth/logout', (req, res) => { auth.destroySession(req, res); res.json({ ok: true }); });
 
 // Everything below needs a signed-in user.
@@ -330,6 +342,8 @@ const setFavorite = db.transaction((uid, ids, on) => {
 app.post('/api/photos', upload.array('files', 500), async (req, res) => {
   const results = [];
   const mtimes = [].concat(req.body?.lastModified || []);
+  // backup=1 (the phone app): files Picturd can't show yet, like HEIC, are still saved onto the drive.
+  const keepUnsupported = req.body?.backup === '1';
   // driveId: save onto that drive's folder instead of the private library.
   let source = null;
   if (req.body?.driveId) {
@@ -340,7 +354,7 @@ app.post('/api/photos', upload.array('files', 500), async (req, res) => {
   for (const [i, f] of (req.files || []).entries()) {
     const name = Buffer.from(f.originalname, 'latin1').toString('utf8');
     const mtime = +mtimes[i] || undefined;
-    const r = source ? await ingestToDrive(f.path, name, { source, username: req.user.username, mtime })
+    const r = source ? await ingestToDrive(f.path, name, { source, username: req.user.username, mtime, keepUnsupported })
       : await ingestFile(f.path, name, { userId: req.user.id, move: true, mtime });
     results.push({ status: r.status, name: r.name, error: r.error, photo: publicPhoto(r.photo) });
   }
