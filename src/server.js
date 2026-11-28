@@ -4,10 +4,13 @@ const express = require('express');
 const multer = require('multer');
 const { db, DIRS } = require('./db');
 const { ingestFile, removePhotoFiles, derivativePath } = require('./ingest');
+const drives = require('./drives');
 const { parseQuery } = require('./search');
 const auth = require('./auth');
 
 const PORT = +process.env.PORT || 3000;
+// Subquery: ids of enabled drives a user (bound parameter) can see.
+const ACCESSIBLE_SOURCES = `SELECT sa.source_id FROM source_access sa JOIN sources s2 ON s2.id = sa.source_id WHERE sa.user_id = ? AND s2.enabled = 1`;
 const MAX_UPLOAD_MB = +process.env.MAX_UPLOAD_MB || 4096;
 
 const app = express();
@@ -74,8 +77,10 @@ app.use(['/api', '/media'], auth.requireUser);
 
 // ---------- Profile ----------
 function userStats(uid) {
-  return db.prepare(`SELECT COUNT(*) FILTER (WHERE media_type = 'image') AS photos, COUNT(*) FILTER (WHERE media_type = 'video') AS videos,
+  const own = db.prepare(`SELECT COUNT(*) FILTER (WHERE media_type = 'image') AS photos, COUNT(*) FILTER (WHERE media_type = 'video') AS videos,
     IFNULL(SUM(size), 0) AS bytes, (SELECT COUNT(*) FROM albums WHERE user_id = ?) AS albums FROM photos WHERE user_id = ?`).get(uid, uid);
+  const drive = db.prepare(`SELECT COUNT(*) AS n FROM photos WHERE source_id IN (${ACCESSIBLE_SOURCES})`).get(uid);
+  return { ...own, drive_items: drive.n };
 }
 app.get('/api/me', (req, res) => res.json({ ...auth.publicUser(req.user), stats: userStats(req.user.id) }));
 app.patch('/api/me', (req, res) => {
@@ -101,7 +106,8 @@ app.patch('/api/me', (req, res) => {
 // ---------- User management (admins) ----------
 app.get('/api/users', auth.requireAdmin, (req, res) => {
   const users = db.prepare('SELECT * FROM users ORDER BY created_at').all();
-  res.json({ users: users.map((u) => ({ ...auth.publicUser(u), stats: userStats(u.id) })) });
+  const access = db.prepare('SELECT source_id FROM source_access WHERE user_id = ?');
+  res.json({ users: users.map((u) => ({ ...auth.publicUser(u), stats: userStats(u.id), drive_ids: access.all(u.id).map((r) => r.source_id) })) });
 });
 app.post('/api/users', auth.requireAdmin, (req, res) => {
   const err = validateNewUser(req.body); if (err) return res.status(400).json({ error: err });
@@ -137,20 +143,116 @@ app.delete('/api/users/:id', auth.requireAdmin, (req, res) => {
   res.json({ ok: true });
 });
 
+// ---------- Drives ----------
+// Admins add folders (mounted drives) that Picturd indexes in place, and choose who can see each one.
+function driveInfo(src) {
+  const counts = db.prepare(`SELECT COUNT(*) FILTER (WHERE media_type = 'image') AS photos, COUNT(*) FILTER (WHERE media_type = 'video') AS videos,
+    IFNULL(SUM(size), 0) AS bytes FROM photos WHERE source_id = ?`).get(src.id);
+  const user_ids = db.prepare('SELECT user_id FROM source_access WHERE source_id = ? ORDER BY user_id').all(src.id).map((r) => r.user_id);
+  return { ...src, enabled: !!src.enabled, ...counts, user_ids, online: fs.existsSync(src.path), scan: drives.scanStatus(src.id) };
+}
+function setDriveUsers(sourceId, userIds) {
+  const valid = db.prepare('SELECT 1 FROM users WHERE id = ?');
+  db.transaction(() => {
+    db.prepare('DELETE FROM source_access WHERE source_id = ?').run(sourceId);
+    const add = db.prepare('INSERT OR IGNORE INTO source_access (source_id, user_id) VALUES (?, ?)');
+    for (const uid of (userIds || []).map(Number)) if (valid.get(uid)) add.run(sourceId, uid);
+  })();
+}
+const INTERVALS = [0, 15, 60, 360, 1440, 10080];
+const cleanInterval = (v, dflt) => (INTERVALS.includes(+v) ? +v : dflt);
+
+app.get('/api/me/drives', (req, res) => {
+  const rows = db.prepare(`SELECT s.id, s.name, (SELECT COUNT(*) FROM photos WHERE source_id = s.id) AS count
+    FROM sources s WHERE s.id IN (${ACCESSIBLE_SOURCES}) ORDER BY s.name`).all(req.user.id);
+  res.json({ drives: rows });
+});
+app.get('/api/drives', auth.requireAdmin, (req, res) => {
+  res.json({ roots: drives.ROOTS, drives: db.prepare('SELECT * FROM sources ORDER BY name').all().map(driveInfo) });
+});
+app.get('/api/drives/folders', auth.requireAdmin, (req, res) => {
+  try { res.json(drives.listFolders(req.query.path || '')); } catch (e) { res.status(400).json({ error: e.message }); }
+});
+app.post('/api/drives', auth.requireAdmin, (req, res) => {
+  let real;
+  try { real = drives.resolveDrivePath(req.body.path); } catch (e) { return res.status(400).json({ error: e.message }); }
+  const clash = db.prepare('SELECT name, path FROM sources').all().find((d) => real === d.path || real.startsWith(d.path + path.sep) || d.path.startsWith(real + path.sep));
+  if (clash) return res.status(409).json({ error: `That folder overlaps the drive "${clash.name}" (${clash.path})` });
+  const name = String(req.body.name || path.basename(real)).trim().slice(0, 80) || path.basename(real);
+  const info = db.prepare('INSERT INTO sources (name, path, scan_interval_min) VALUES (?, ?, ?)').run(name, real, cleanInterval(req.body.scan_interval_min, 360));
+  setDriveUsers(info.lastInsertRowid, req.body.user_ids);
+  drives.requestScan(info.lastInsertRowid);
+  res.json(driveInfo(db.prepare('SELECT * FROM sources WHERE id = ?').get(info.lastInsertRowid)));
+});
+app.patch('/api/drives/:id', auth.requireAdmin, (req, res) => {
+  const src = db.prepare('SELECT * FROM sources WHERE id = ?').get(+req.params.id);
+  if (!src) return res.status(404).json({ error: 'Not found' });
+  const b = req.body;
+  if (typeof b.name === 'string' && b.name.trim()) db.prepare('UPDATE sources SET name = ? WHERE id = ?').run(b.name.trim().slice(0, 80), src.id);
+  if (typeof b.enabled === 'boolean') db.prepare('UPDATE sources SET enabled = ? WHERE id = ?').run(b.enabled ? 1 : 0, src.id);
+  if (b.scan_interval_min !== undefined) db.prepare('UPDATE sources SET scan_interval_min = ? WHERE id = ?').run(cleanInterval(b.scan_interval_min, src.scan_interval_min), src.id);
+  if (Array.isArray(b.user_ids)) setDriveUsers(src.id, b.user_ids);
+  res.json(driveInfo(db.prepare('SELECT * FROM sources WHERE id = ?').get(src.id)));
+});
+app.post('/api/drives/:id/scan', auth.requireAdmin, (req, res) => {
+  const src = db.prepare('SELECT * FROM sources WHERE id = ?').get(+req.params.id);
+  if (!src) return res.status(404).json({ error: 'Not found' });
+  drives.requestScan(src.id);
+  res.json(driveInfo(src));
+});
+app.delete('/api/drives/:id', auth.requireAdmin, (req, res) => {
+  const id = +req.params.id;
+  if (drives.scanStatus(id)) return res.status(409).json({ error: 'Wait for the current scan to finish' });
+  // Removes Picturd's index and thumbnails only. Files on the drive are never touched.
+  const rows = db.prepare('SELECT stored_name, source_id FROM photos WHERE source_id = ?').all(id);
+  db.prepare('DELETE FROM sources WHERE id = ?').run(id);
+  rows.forEach(removePhotoFiles);
+  fs.rmSync(path.join(DIRS.thumbs, `s${id}`), { recursive: true, force: true });
+  fs.rmSync(path.join(DIRS.previews, `s${id}`), { recursive: true, force: true });
+  res.json({ ok: true });
+});
+// Per-user view of the same rules: which drives this person can see.
+app.put('/api/users/:id/drives', auth.requireAdmin, (req, res) => {
+  const uid = +req.params.id;
+  if (!db.prepare('SELECT 1 FROM users WHERE id = ?').get(uid)) return res.status(404).json({ error: 'Not found' });
+  const valid = db.prepare('SELECT 1 FROM sources WHERE id = ?');
+  db.transaction(() => {
+    db.prepare('DELETE FROM source_access WHERE user_id = ?').run(uid);
+    const add = db.prepare('INSERT OR IGNORE INTO source_access (source_id, user_id) VALUES (?, ?)');
+    for (const sid of (req.body.source_ids || []).map(Number)) if (valid.get(sid)) add.run(sid, uid);
+  })();
+  res.json({ source_ids: db.prepare('SELECT source_id FROM source_access WHERE user_id = ?').all(uid).map((r) => r.source_id) });
+});
+
 // ---------- Photos & videos ----------
 const upload = multer({ dest: DIRS.tmp, limits: { fileSize: MAX_UPLOAD_MB * 1024 * 1024 } });
 
 function publicPhoto(p) {
   if (!p) return p;
-  const { sha256, stored_name, user_id, ...rest } = p;
-  return { ...rest, favorite: !!p.favorite };
+  const { sha256, stored_name, user_id, file_mtime, fav, favorite, ...rest } = p;
+  return { ...rest, favorite: !!(fav ?? favorite), read_only: !!p.source_id };
 }
-const ownPhoto = (req, id) => db.prepare('SELECT * FROM photos WHERE id = ? AND user_id = ?').get(+id, req.user.id);
+// A user sees their own uploads plus everything on drives they've been given access to.
+const VISIBLE = `(p.user_id = ? OR p.source_id IN (${ACCESSIBLE_SOURCES}))`;
+const PHOTO_SELECT = `SELECT p.*, s.name AS source_name,
+  EXISTS(SELECT 1 FROM favorites f WHERE f.photo_id = p.id AND f.user_id = ?) AS fav
+  FROM photos p LEFT JOIN sources s ON s.id = p.source_id`;
+const visiblePhoto = (req, id) => db.prepare(`${PHOTO_SELECT} WHERE p.id = ? AND ${VISIBLE}`).get(req.user.id, +id, req.user.id, req.user.id);
+const ownedPhoto = (req, id) => db.prepare('SELECT * FROM photos WHERE id = ? AND user_id = ?').get(+id, req.user.id);
 const ownAlbum = (req, id) => db.prepare('SELECT * FROM albums WHERE id = ? AND user_id = ?').get(+id, req.user.id);
-const ownIds = (req, ids) => {
+const visibleIds = (req, ids) => {
+  const st = db.prepare(`SELECT p.id FROM photos p WHERE p.id = ? AND ${VISIBLE}`);
+  return (ids || []).map(Number).filter((id) => id && st.get(id, req.user.id, req.user.id));
+};
+const ownedIds = (req, ids) => {
   const st = db.prepare('SELECT id FROM photos WHERE id = ? AND user_id = ?');
   return (ids || []).map(Number).filter((id) => id && st.get(id, req.user.id));
 };
+const setFavorite = db.transaction((uid, ids, on) => {
+  const add = db.prepare('INSERT OR IGNORE INTO favorites (user_id, photo_id) VALUES (?, ?)');
+  const del = db.prepare('DELETE FROM favorites WHERE user_id = ? AND photo_id = ?');
+  for (const id of ids) (on ? add : del).run(uid, id);
+});
 
 app.post('/api/photos', upload.array('files', 500), async (req, res) => {
   const results = [];
@@ -169,12 +271,19 @@ app.post('/api/photos', upload.array('files', 500), async (req, res) => {
 });
 
 app.get('/api/photos', (req, res) => {
+  const uid = req.user.id;
   const { where, params } = parseQuery(req.query.q);
-  where.unshift('p.user_id = ?'); params.unshift(req.user.id);
+  where.unshift(VISIBLE); params.unshift(uid, uid);
   let join = '';
-  if (req.query.album) { join = 'JOIN album_photos ap ON ap.photo_id = p.id AND ap.album_id = ?'; params.unshift(+req.query.album); }
-  if (req.query.favorite === '1') where.push('favorite = 1');
+  const joinParams = [];
+  if (req.query.album) {
+    if (!ownAlbum(req, req.query.album)) return res.json({ photos: [], next: null });
+    join = 'JOIN album_photos ap ON ap.photo_id = p.id AND ap.album_id = ?'; joinParams.push(+req.query.album);
+  }
+  if (req.query.favorite === '1') { where.push('EXISTS(SELECT 1 FROM favorites f WHERE f.photo_id = p.id AND f.user_id = ?)'); params.push(uid); }
   if (req.query.type === 'video' || req.query.type === 'image') { where.push('media_type = ?'); params.push(req.query.type); }
+  if (req.query.source === 'uploads') { where.push('p.user_id = ?'); params.push(uid); }
+  else if (req.query.source) { where.push('p.source_id = ?'); params.push(+req.query.source); }
   if (req.query.from) { where.push('taken_at >= ?'); params.push(req.query.from); }
   if (req.query.to) { where.push('taken_at < ?'); params.push(nextDay(req.query.to)); }
   if (req.query.before) {
@@ -182,8 +291,8 @@ app.get('/api/photos', (req, res) => {
     where.push('(taken_at < ? OR (taken_at = ? AND p.id < ?))'); params.push(t, t, +id || 0);
   }
   const limit = Math.min(+req.query.limit || 200, 2000);
-  const sql = `SELECT p.* FROM photos p ${join} WHERE ${where.join(' AND ')} ORDER BY taken_at DESC, p.id DESC LIMIT ?`;
-  const rows = db.prepare(sql).all(...params, limit + 1);
+  const sql = `${PHOTO_SELECT} ${join} WHERE ${where.join(' AND ')} ORDER BY taken_at DESC, p.id DESC LIMIT ?`;
+  const rows = db.prepare(sql).all(uid, ...joinParams, ...params, limit + 1);
   const more = rows.length > limit;
   const photos = rows.slice(0, limit);
   const last = photos[photos.length - 1];
@@ -198,39 +307,44 @@ function nextDay(dateStr) {
 }
 
 app.get('/api/photos/:id', (req, res) => {
-  const p = ownPhoto(req, req.params.id);
+  const p = visiblePhoto(req, req.params.id);
   if (!p) return res.status(404).json({ error: 'Not found' });
-  const albums = db.prepare('SELECT a.id, a.name FROM albums a JOIN album_photos ap ON ap.album_id = a.id WHERE ap.photo_id = ? ORDER BY a.name').all(p.id);
+  const albums = db.prepare('SELECT a.id, a.name FROM albums a JOIN album_photos ap ON ap.album_id = a.id WHERE ap.photo_id = ? AND a.user_id = ? ORDER BY a.name').all(p.id, req.user.id);
   res.json({ ...publicPhoto(p), albums });
 });
 
 app.patch('/api/photos/:id', (req, res) => {
-  const p = ownPhoto(req, req.params.id);
+  const p = visiblePhoto(req, req.params.id);
   if (!p) return res.status(404).json({ error: 'Not found' });
-  if (typeof req.body.favorite === 'boolean') db.prepare('UPDATE photos SET favorite = ? WHERE id = ?').run(req.body.favorite ? 1 : 0, p.id);
+  if (typeof req.body.favorite === 'boolean') setFavorite(req.user.id, [p.id], req.body.favorite);
   if (typeof req.body.taken_at === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(req.body.taken_at)) {
+    if (p.source_id) return res.status(403).json({ error: 'Items on a drive are read-only' });
     db.prepare("UPDATE photos SET taken_at = ?, taken_at_source = 'manual' WHERE id = ?").run(req.body.taken_at.slice(0, 19).padEnd(19, ':00'), p.id);
   }
-  res.json(publicPhoto(ownPhoto(req, p.id)));
+  res.json(publicPhoto(visiblePhoto(req, p.id)));
 });
 
 app.post('/api/photos/bulk', (req, res) => {
-  const ids = ownIds(req, req.body.ids);
   const action = req.body.action;
   if (action === 'delete') {
+    // Only your own uploads can be deleted; drive items are read-only.
+    const ids = ownedIds(req, req.body.ids);
     const get = db.prepare('SELECT * FROM photos WHERE id = ?');
     const del = db.prepare('DELETE FROM photos WHERE id = ?');
     for (const id of ids) { const p = get.get(id); del.run(id); removePhotoFiles(p); }
-  } else if (action === 'favorite' || action === 'unfavorite') {
-    const st = db.prepare('UPDATE photos SET favorite = ? WHERE id = ?');
-    db.transaction(() => ids.forEach((id) => st.run(action === 'favorite' ? 1 : 0, id)))();
-  } else return res.status(400).json({ error: 'Unknown action' });
-  res.json({ ok: true, count: ids.length });
+    return res.json({ ok: true, count: ids.length, skipped: (req.body.ids || []).length - ids.length });
+  }
+  if (action === 'favorite' || action === 'unfavorite') {
+    const ids = visibleIds(req, req.body.ids);
+    setFavorite(req.user.id, ids, action === 'favorite');
+    return res.json({ ok: true, count: ids.length });
+  }
+  res.status(400).json({ error: 'Unknown action' });
 });
 
 app.delete('/api/photos/:id', (req, res) => {
-  const p = ownPhoto(req, req.params.id);
-  if (!p) return res.status(404).json({ error: 'Not found' });
+  const p = ownedPhoto(req, req.params.id);
+  if (!p) return res.status(visiblePhoto(req, req.params.id) ? 403 : 404).json({ error: visiblePhoto(req, req.params.id) ? 'Items on a drive are read-only' : 'Not found' });
   db.prepare('DELETE FROM photos WHERE id = ?').run(p.id);
   removePhotoFiles(p);
   res.json({ ok: true });
@@ -238,7 +352,7 @@ app.delete('/api/photos/:id', (req, res) => {
 
 // Months that have items, for the timeline scrubber.
 app.get('/api/timeline', (req, res) => {
-  const rows = db.prepare("SELECT substr(taken_at,1,7) AS month, COUNT(*) AS count FROM photos WHERE user_id = ? GROUP BY month ORDER BY month DESC").all(req.user.id);
+  const rows = db.prepare(`SELECT substr(taken_at,1,7) AS month, COUNT(*) AS count FROM photos p WHERE ${VISIBLE} GROUP BY month ORDER BY month DESC`).all(req.user.id, req.user.id);
   res.json({ months: rows, total: rows.reduce((s, r) => s + r.count, 0) });
 });
 
@@ -246,12 +360,18 @@ app.get('/api/timeline', (req, res) => {
 const mediaCache = { maxAge: '30d', headers: { 'Cache-Control': 'private, max-age=2592000, immutable' } };
 function sendMedia(kind) {
   return (req, res) => {
-    const p = ownPhoto(req, req.params.id);
+    const p = visiblePhoto(req, req.params.id);
     if (!p) return res.status(404).end();
     if (kind === 'original') {
       if (req.query.download) res.attachment(p.original_name);
       res.type(p.mime || 'application/octet-stream');
-      return res.sendFile(path.join(DIRS.originals, p.stored_name), mediaCache); // supports Range for video seeking
+      let file = path.join(DIRS.originals, p.stored_name);
+      if (p.source_id) {
+        const src = db.prepare('SELECT path FROM sources WHERE id = ?').get(p.source_id);
+        file = path.join(src.path, p.rel_path);
+      }
+      // sendFile supports Range requests, which video seeking needs.
+      return res.sendFile(file, { ...mediaCache, dotfiles: 'allow' }, (err) => { if (err && !res.headersSent) res.status(404).end(); });
     }
     res.sendFile(derivativePath(kind, p.stored_name), mediaCache, (err) => { if (err && !res.headersSent) res.status(404).end(); });
   };
@@ -282,7 +402,7 @@ app.post('/api/albums', (req, res) => {
   if (!name) return res.status(400).json({ error: 'Name required' });
   const info = db.prepare('INSERT INTO albums (user_id, name, description) VALUES (?, ?, ?)').run(req.user.id, name.slice(0, 200), req.body.description || null);
   const add = db.prepare('INSERT OR IGNORE INTO album_photos (album_id, photo_id) VALUES (?, ?)');
-  const ids = ownIds(req, req.body.photoIds);
+  const ids = visibleIds(req, req.body.photoIds);
   db.transaction(() => ids.forEach((id) => add.run(info.lastInsertRowid, id)))();
   res.json(getAlbum(req, info.lastInsertRowid));
 });
@@ -292,7 +412,7 @@ app.patch('/api/albums/:id', (req, res) => {
   if (typeof req.body.name === 'string' && req.body.name.trim()) db.prepare('UPDATE albums SET name = ? WHERE id = ?').run(req.body.name.trim().slice(0, 200), a.id);
   if ('description' in req.body) db.prepare('UPDATE albums SET description = ? WHERE id = ?').run(req.body.description || null, a.id);
   if ('cover_photo_id' in req.body) {
-    const cover = req.body.cover_photo_id ? ownIds(req, [req.body.cover_photo_id])[0] || null : null;
+    const cover = req.body.cover_photo_id ? visibleIds(req, [req.body.cover_photo_id])[0] || null : null;
     db.prepare('UPDATE albums SET cover_photo_id = ? WHERE id = ?').run(cover, a.id);
   }
   res.json(getAlbum(req, a.id));
@@ -305,7 +425,7 @@ app.post('/api/albums/:id/photos', (req, res) => {
   const a = ownAlbum(req, req.params.id);
   if (!a) return res.status(404).json({ error: 'Not found' });
   const add = db.prepare('INSERT OR IGNORE INTO album_photos (album_id, photo_id) VALUES (?, ?)');
-  const ids = ownIds(req, req.body.photoIds);
+  const ids = visibleIds(req, req.body.photoIds);
   db.transaction(() => ids.forEach((id) => add.run(a.id, id)))();
   res.json({ ok: true });
 });
@@ -331,7 +451,8 @@ for (const f of fs.readdirSync(DIRS.tmp)) fs.rmSync(path.join(DIRS.tmp, f), { fo
 db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(new Date().toISOString());
 
 if (require.main === module) {
-  app.listen(PORT, () => console.log(`Picturd listening on http://0.0.0.0:${PORT} (data: ${DIRS.root})`));
+  app.listen(PORT, () => console.log(`Picturd listening on http://0.0.0.0:${PORT} (data: ${DIRS.root}, drives under: ${drives.ROOTS.join(', ')})`));
+  drives.startScheduler();
 }
 
 module.exports = app;

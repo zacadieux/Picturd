@@ -13,6 +13,8 @@ const ICON = {
   cam: '<svg viewBox="0 0 24 24"><path d="M4 8h4l2-3h4l2 3h4v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',
   pin: '<svg viewBox="0 0 24 24"><path d="M12 21s-6-5.5-6-11a6 6 0 0 1 12 0c0 5.5-6 11-6 11z"/><circle cx="12" cy="10" r="2"/></svg>',
   folder: '<svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v10H3z"/></svg>',
+  drive: '<svg viewBox="0 0 24 24"><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M5 13l2.5-8h9L19 13M7 16.5h.01M11 16.5h6"/></svg>',
+  scan: '<svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4"/></svg>',
 };
 const COLORS = ['#1f7a78', '#c2453d', '#e07a2f', '#7a5cc2', '#2f6fd6', '#3f8f4a', '#b8407e', '#5d6b73'];
 
@@ -119,7 +121,24 @@ function startApp(user) {
   renderAccount();
   applySettings();
   loadStats();
+  loadDriveNav();
   route();
+}
+async function loadDriveNav() {
+  try {
+    const { drives } = await api('/api/me/drives');
+    state.myDrives = drives;
+    $('#driveNav').hidden = !drives.length;
+    $('#driveLinks').innerHTML = drives.map((d) => `<a href="#/drive/${d.id}" data-nav="drive-${d.id}">${ICON.drive}<span>${esc(d.name)}</span><span class="count">${d.count.toLocaleString()}</span></a>`).join('');
+    markNav();
+    loadStats();
+  } catch {}
+}
+function markNav() {
+  const { path, query } = parseHash();
+  const parts = path.split('/').filter(Boolean);
+  const nav = parts[0] === 'album' ? 'albums' : parts[0] === 'drive' ? `drive-${parts[1]}` : parts[0] || 'timeline';
+  $$('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === nav && !query.q));
 }
 
 function renderAccount() {
@@ -130,6 +149,7 @@ function renderAccount() {
   $('#whoName').textContent = u.display_name;
   $('#whoUser').textContent = '@' + u.username;
   $('#usersLink').hidden = !u.is_admin;
+  $('#drivesLink').hidden = !u.is_admin;
 }
 const avatarHtml = (u, cls = '') => `<span class="avatar ${cls}" style="background:${esc(u.color)}">${esc((u.display_name || u.username).trim()[0] || '?')}</span>`;
 
@@ -183,8 +203,7 @@ async function route() {
   window.scrollTo(0, 0);
   const { path, query } = parseHash();
   const parts = path.split('/').filter(Boolean);
-  const nav = parts[0] === 'album' ? 'albums' : parts[0] || 'timeline';
-  $$('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === nav && !query.q));
+  markNav();
   $('#searchInput').value = query.q || '';
   $('#fromDate').value = query.from || ''; $('#toDate').value = query.to || '';
   $('#dateFilterBtn').classList.toggle('on', !!(query.from || query.to));
@@ -196,6 +215,11 @@ async function route() {
   if (parts[0] === 'album' && parts[1]) return renderAlbum(+parts[1]);
   if (parts[0] === 'profile') return renderProfile();
   if (parts[0] === 'users') return state.user.is_admin ? renderUsers() : (location.hash = '#/');
+  if (parts[0] === 'drives') return state.user.is_admin ? renderDrives() : (location.hash = '#/');
+  if (parts[0] === 'drive' && parts[1]) {
+    const d = (state.myDrives || []).find((x) => x.id === +parts[1]);
+    return renderMediaView({ source: parts[1] }, { title: d?.name || 'Drive', sub: 'Drive · read-only', emptyTitle: 'Nothing here yet', emptyText: 'This drive has no photos or videos indexed yet. If it was just added, the first scan may still be running.' });
+  }
   if (parts[0] === 'favorites') return renderMediaView({ favorite: '1' }, { title: 'Favorites', emptyTitle: 'No favorites yet', emptyText: 'Tap the heart on any photo or video to keep it here.' });
   if (parts[0] === 'videos') return renderMediaView({ type: 'video' }, { title: 'Videos', emptyTitle: 'No videos yet', emptyText: 'Upload MP4, MOV, WebM or MKV files and they will show up here and in your timeline.', upload: true });
   if (query.q || query.from || query.to) {
@@ -295,7 +319,7 @@ function tileEl(p) {
   el.dataset.id = p.id;
   const r = p.width && p.height ? Math.max(0.5, Math.min(2.6, p.width / p.height)) : 1;
   el.style.setProperty('--r', r.toFixed(3));
-  const badges = [p.favorite ? `<span class="fav">${ICON.heart}</span>` : '', p.media_type === 'video' ? `<span class="dur">${ICON.play}${fmtDur(p.duration)}</span>` : ''].join('');
+  const badges = [p.favorite ? `<span class="fav">${ICON.heart}</span>` : '', p.read_only ? `<span class="drv" title="On drive: ${esc(p.source_name || '')}">${ICON.drive}</span>` : '', p.media_type === 'video' ? `<span class="dur">${ICON.play}${fmtDur(p.duration)}</span>` : ''].join('');
   el.innerHTML = `<img loading="lazy" decoding="async" alt="${esc(p.original_name)}" src="/media/thumb/${p.id}" onload="this.classList.add('loaded')" onerror="this.classList.add('loaded')">
     <button class="check" aria-label="Select">${ICON.check}</button>${badges ? `<div class="badges">${badges}</div>` : ''}`;
   return el;
@@ -396,9 +420,11 @@ $('#selRemove').onclick = async () => {
 };
 $('#selDelete').onclick = async () => {
   const ids = [...state.selected];
-  if (!(await confirmModal(`Delete ${plural(ids.length, 'item')}?`, 'The original files and thumbnails are removed from the server. This cannot be undone.', 'Delete'))) return;
-  await api('/api/photos/bulk', { method: 'POST', body: { ids, action: 'delete' } });
-  toast(`Deleted ${plural(ids.length, 'item')}`);
+  const onDrive = ids.filter((id) => state.byId.get(id)?.read_only).length;
+  if (onDrive === ids.length) return toast('Items on drives are read-only here. Manage those files on the drive itself.');
+  if (!(await confirmModal(`Delete ${plural(ids.length - onDrive, 'item')}?`, `The original files and thumbnails are removed from the server. This cannot be undone.${onDrive ? ` ${plural(onDrive, 'item')} on drives will be skipped, since drives are read-only.` : ''}`, 'Delete'))) return;
+  const r = await api('/api/photos/bulk', { method: 'POST', body: { ids, action: 'delete' } });
+  toast(`Deleted ${plural(r.count, 'item')}${r.skipped ? ` · ${r.skipped} on drives skipped` : ''}`);
   route(); loadStats();
 };
 
@@ -544,14 +570,17 @@ async function renderProfile() {
 // ---------- Users (admin) ----------
 async function renderUsers() {
   const token = (state.route = Symbol());
-  const { users } = await api('/api/users');
+  const [{ users }, { drives }] = await Promise.all([api('/api/users'), api('/api/drives')]);
   if (token !== state.route) return;
+  const driveName = new Map(drives.map((d) => [d.id, d.name]));
   view.innerHTML = `<div class="page-head"><h1>Users</h1><div class="sub">${plural(users.length, 'account')} · each has a private library</div>
       <div class="actions"><button class="btn primary" id="addUser">${ICON.plus}Add user</button></div></div>
     <div class="cards"><div class="card user-list">
       ${users.map((u) => `<div class="user-row" data-id="${u.id}">${avatarHtml(u)}
         <div class="info"><b>${esc(u.display_name)}</b>${u.is_admin ? '<span class="tag">Admin</span>' : ''}${u.id === state.user.id ? '<span class="tag" style="background:var(--panel-2);color:var(--muted)">You</span>' : ''}
-          <small>@${esc(u.username)} · ${plural(u.stats.photos, 'photo')}, ${plural(u.stats.videos, 'video')} · ${fmtSize(u.stats.bytes)}</small></div>
+          <small>@${esc(u.username)} · ${plural(u.stats.photos, 'photo')}, ${plural(u.stats.videos, 'video')} · ${fmtSize(u.stats.bytes)}</small>
+          <small>${ICON.drive.replace('<svg', '<svg style="width:13px;height:13px;vertical-align:-2px"')} ${u.drive_ids.length ? u.drive_ids.map((id) => esc(driveName.get(id))).join(', ') : 'No drives'}</small></div>
+        ${drives.length ? '<button class="btn ghost" data-act="drives">Drive access</button>' : ''}
         <button class="btn ghost" data-act="password">Reset password</button>
         ${u.id === state.user.id ? '' : `<button class="btn ghost" data-act="admin">${u.is_admin ? 'Remove admin' : 'Make admin'}</button><button class="btn danger-ghost" data-act="delete">Delete</button>`}
       </div>`).join('')}
@@ -561,7 +590,13 @@ async function renderUsers() {
     const b = e.target.closest('[data-act]'); if (!b) return;
     const u = users.find((x) => x.id === +b.closest('.user-row').dataset.id);
     try {
-      if (b.dataset.act === 'password') {
+      if (b.dataset.act === 'drives') {
+        const picked = await checklistModal(`Drives ${u.display_name} can see`, drives.map((d) => ({ id: d.id, label: d.name, sub: d.path, checked: u.drive_ids.includes(d.id) })), 'Items on these drives appear in their timeline, search and albums. They can view and favorite them, but not delete or edit them.');
+        if (!picked) return;
+        await api(`/api/users/${u.id}/drives`, { method: 'PUT', body: { source_ids: picked } });
+        toast('Drive access updated'); renderUsers();
+        if (u.id === state.user.id) loadDriveNav();
+      } else if (b.dataset.act === 'password') {
         const pw = await promptModal(`New password for ${u.display_name}`, 'At least 8 characters', '', 'password');
         if (!pw) return;
         await api(`/api/users/${u.id}`, { method: 'PATCH', body: { password: pw } });
@@ -577,13 +612,15 @@ async function renderUsers() {
     } catch (ex) { toast(ex.message); }
   };
 }
-function addUserModal() {
+async function addUserModal() {
+  const { drives } = await api('/api/drives').catch(() => ({ drives: [] }));
   const body = $('#modalBody');
   body.innerHTML = `<h2>Add user</h2><form>
     <label class="field"><span>Name</span><input name="display_name" maxlength="60" required></label>
     <label class="field"><span>Username</span><input name="username" required autocapitalize="none" spellcheck="false" pattern="[A-Za-z0-9][A-Za-z0-9._\\-]{1,31}" title="2 to 32 letters, numbers, dots, dashes or underscores"></label>
     <label class="field"><span>Password</span><input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
-    <label class="check-field"><input type="checkbox" name="is_admin"> Admin (can manage users)</label>
+    <label class="check-field"><input type="checkbox" name="is_admin"> Admin (can manage users and drives)</label>
+    ${drives.length ? `<div class="field"><span>Drive access</span></div><div class="checks">${drives.map((d) => `<label><input type="checkbox" name="drive" value="${d.id}">${ICON.drive}<span>${esc(d.name)}</span></label>`).join('')}</div>` : ''}
     <div class="form-error" hidden></div>
     <div class="row"><button class="btn ghost" type="button" data-cancel>Cancel</button><button class="btn primary">Create account</button></div></form>`;
   openModal(); $('input', body).focus();
@@ -592,10 +629,138 @@ function addUserModal() {
     e.preventDefault();
     const f = e.target;
     try {
-      await api('/api/users', { method: 'POST', body: { display_name: f.display_name.value, username: f.username.value, password: f.password.value, is_admin: f.is_admin.checked } });
+      const nu = await api('/api/users', { method: 'POST', body: { display_name: f.display_name.value, username: f.username.value, password: f.password.value, is_admin: f.is_admin.checked } });
+      const driveIds = $$('input[name=drive]:checked', body).map((c) => +c.value);
+      if (driveIds.length) await api(`/api/users/${nu.id}/drives`, { method: 'PUT', body: { source_ids: driveIds } });
       closeModal(); toast(`Created ${f.display_name.value}'s account`); renderUsers();
     } catch (ex) { const er = $('.form-error', body); er.textContent = ex.message; er.hidden = false; }
   };
+}
+
+// ---------- Drives (admin) ----------
+const INTERVAL_LABELS = [[0, 'Manual only'], [15, 'Every 15 minutes'], [60, 'Every hour'], [360, 'Every 6 hours'], [1440, 'Daily'], [10080, 'Weekly']];
+const intervalLabel = (m) => (INTERVAL_LABELS.find(([v]) => v === m) || [0, `Every ${m} min`])[1];
+function timeAgo(iso) {
+  if (!iso) return 'never';
+  const s = (Date.now() - new Date(iso)) / 1000;
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(iso));
+}
+let drivesPoll;
+async function renderDrives() {
+  const token = (state.route = Symbol());
+  clearTimeout(drivesPoll);
+  const [{ drives, roots }, { users }] = await Promise.all([api('/api/drives'), api('/api/users')]);
+  if (token !== state.route) return;
+  const userById = new Map(users.map((u) => [u.id, u]));
+  const statusClass = (st) => (!st ? '' : st.startsWith('error') ? 'err' : st.startsWith('warning') ? 'warn' : '');
+  view.innerHTML = `<div class="page-head"><h1>Drives</h1><div class="sub">Folders Picturd indexes in place. Files stay where they are and are never changed.</div>
+      <div class="actions"><button class="btn primary" id="addDrive">${ICON.plus}Add drive</button></div></div>
+    <div class="cards">
+      ${drives.map((d) => {
+        const busy = d.scan;
+        const dot = busy ? 'busy' : !d.enabled ? '' : d.online ? 'on' : 'off';
+        const state_ = busy ? (busy.state === 'queued' ? 'Waiting to scan…' : `Scanning… ${busy.found.toLocaleString()} found, ${busy.added} new${busy.updated ? `, ${busy.updated} updated` : ''}${busy.current ? ` · ${esc(busy.current)}` : ''}`)
+          : !d.enabled ? 'Disabled: hidden from everyone and not scanned' : !d.online ? 'Folder not found. Check that the drive is mounted into the container.' : '';
+        return `<div class="card drive-card" data-id="${d.id}">
+          <div class="drive-top"><div class="drive-icon">${ICON.drive}</div>
+            <div class="info"><b>${esc(d.name)}</b><code>${esc(d.path)}</code></div>
+            <div class="drive-actions">
+              <button class="btn" data-act="scan" ${busy || !d.enabled ? 'disabled' : ''}>${ICON.scan}Scan now</button>
+              <button class="btn ghost" data-act="edit">Edit</button>
+            </div></div>
+          <div class="drive-meta"><span><i class="dot ${dot}"></i>${busy ? 'Scanning' : !d.enabled ? 'Disabled' : d.online ? 'Online' : 'Offline'}</span>
+            <span>${plural(d.photos, 'photo')} · ${plural(d.videos, 'video')} · ${fmtSize(d.bytes)}</span>
+            <span>Rescan: ${intervalLabel(d.scan_interval_min)}</span><span>Last scan: ${timeAgo(d.last_scan_at)}</span></div>
+          ${state_ ? `<div class="drive-status ${busy ? '' : 'warn'}">${state_}</div>` : d.last_scan_status ? `<div class="drive-status ${statusClass(d.last_scan_status)}">${esc(d.last_scan_status.replace(/^ok: /, ''))}</div>` : ''}
+          <div class="chips"><span class="muted small" style="margin-right:4px">Access:</span>${d.user_ids.length ? d.user_ids.map((id) => userById.get(id)).filter(Boolean).map((u) => `<span class="chip-user">${avatarHtml(u)}${esc(u.display_name)}</span>`).join('') : '<span class="muted small">Nobody yet</span>'}</div>
+        </div>`;
+      }).join('') || `<div class="card help-box"><h2>No drives yet</h2>
+        Mount a folder or disk into the container under <code>${esc(roots[0])}</code>, for example <code>/mnt/photos:${esc(roots[0])}/photos:ro</code> in your stack or compose file. Then click <b>Add drive</b>, pick the folder and choose who can see it.
+        Picturd reads the files where they are, makes thumbnails, and rescans on a schedule to pick up new, changed and deleted files.</div>`}
+    </div>`;
+  $('#addDrive').onclick = () => driveModal(null, users, roots);
+  view.querySelector('.cards').onclick = async (e) => {
+    const b = e.target.closest('[data-act]'); if (!b) return;
+    const d = drives.find((x) => x.id === +b.closest('.drive-card').dataset.id);
+    try {
+      if (b.dataset.act === 'scan') { await api(`/api/drives/${d.id}/scan`, { method: 'POST' }); renderDrives(); }
+      if (b.dataset.act === 'edit') driveModal(d, users, roots);
+    } catch (ex) { toast(ex.message); }
+  };
+  // Refresh while a scan runs.
+  if (drives.some((d) => d.scan)) drivesPoll = setTimeout(() => { if (token === state.route) { renderDrives(); loadDriveNav(); } }, 2000);
+}
+
+async function driveModal(d, users, roots) {
+  const body = $('#modalBody');
+  let folder = d?.path || '';
+  body.innerHTML = `<h2>${d ? 'Edit drive' : 'Add drive'}</h2><form>
+    ${d ? `<div class="field"><span>Folder</span><code class="muted small">${esc(d.path)}</code></div>` : `<div class="field"><span>Folder</span></div><div class="picker" id="picker"></div>`}
+    <label class="field"><span>Name</span><input name="name" maxlength="80" value="${esc(d?.name || '')}" placeholder="e.g. Family photos" required></label>
+    <label class="field"><span>Rescan</span><select name="interval">${INTERVAL_LABELS.map(([v, l]) => `<option value="${v}" ${(d ? d.scan_interval_min : 360) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <div class="field"><span>Who can see it</span></div>
+    <div class="checks">${users.map((u) => `<label><input type="checkbox" name="user" value="${u.id}" ${d ? (d.user_ids.includes(u.id) ? 'checked' : '') : 'checked'}>${avatarHtml(u)}<span>${esc(u.display_name)} <small class="muted">@${esc(u.username)}</small></span></label>`).join('')}</div>
+    ${d ? `<label class="check-field"><input type="checkbox" name="enabled" ${d.enabled ? 'checked' : ''}> Enabled (uncheck to hide it from everyone and stop scanning)</label>` : ''}
+    <div class="form-error" hidden></div>
+    <div class="row">${d ? '<button class="btn danger-ghost" type="button" data-remove style="margin-right:auto">Remove</button>' : ''}<button class="btn ghost" type="button" data-cancel>Cancel</button><button class="btn primary">${d ? 'Save' : 'Add and scan'}</button></div></form>`;
+  openModal();
+  const form = $('form', body), err = $('.form-error', body);
+  const showErr = (m) => { err.textContent = m; err.hidden = false; };
+  $('[data-cancel]', body).onclick = closeModal;
+
+  async function browse(p) {
+    const picker = $('#picker', body);
+    try {
+      const r = await api(`/api/drives/folders?path=${encodeURIComponent(p || '')}`);
+      folder = r.path || '';
+      if (!form.name.dataset.touched) form.name.value = r.parent === '' || !folder ? '' : folder.split('/').filter(Boolean).pop() || '';
+      picker.innerHTML = `<div class="crumb">${r.path ? `<button type="button" data-go="${esc(r.parent ?? '')}">← Up</button><span>${esc(r.path)}</span>` : '<span>Choose a mounted folder</span>'}</div>
+        <div class="list">${r.folders.map((f) => `<button type="button" data-go="${esc(f.path)}" ${f.exists === false ? 'disabled' : ''}>${ICON.folder}<span>${esc(f.name)}</span>${f.exists === false ? '<small class="muted">(not mounted)</small>' : ''}</button>`).join('') || '<div class="empty-f">No sub-folders. Use this folder, or go up.</div>'}</div>`;
+      err.hidden = true;
+    } catch (ex) { showErr(ex.message); }
+  }
+  if (!d) {
+    $('#picker', body).onclick = (e) => { const b = e.target.closest('[data-go]'); if (b) browse(b.dataset.go); };
+    form.name.addEventListener('input', () => (form.name.dataset.touched = '1'));
+    browse(roots.length === 1 ? roots[0] : '');
+  }
+  const remove = $('[data-remove]', body);
+  if (remove) remove.onclick = async () => {
+    closeModal();
+    if (!(await confirmModal(`Remove "${d.name}"?`, `Picturd forgets the ${plural(d.photos + d.videos, 'item')} it indexed and deletes their thumbnails. Favorites and album entries for them go too. The files on the drive are not touched.`, 'Remove drive'))) return;
+    try { await api(`/api/drives/${d.id}`, { method: 'DELETE' }); toast('Drive removed'); renderDrives(); loadDriveNav(); } catch (ex) { toast(ex.message); }
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const body_ = { name: form.name.value, scan_interval_min: +form.interval.value, user_ids: $$('input[name=user]:checked', form).map((c) => +c.value) };
+    try {
+      if (d) await api(`/api/drives/${d.id}`, { method: 'PATCH', body: { ...body_, enabled: form.enabled.checked } });
+      else {
+        if (!folder) return showErr('Open the folder you want to add first.');
+        await api('/api/drives', { method: 'POST', body: { ...body_, path: folder } });
+      }
+      closeModal(); toast(d ? 'Drive saved' : 'Drive added. Scanning now.'); renderDrives(); loadDriveNav();
+    } catch (ex) { showErr(ex.message); }
+  };
+}
+
+function checklistModal(title, items, hint) {
+  return new Promise((resolve) => {
+    const body = $('#modalBody');
+    body.innerHTML = `<h2>${esc(title)}</h2>${hint ? `<p class="hint" style="margin:0 0 14px">${esc(hint)}</p>` : ''}
+      <div class="checks">${items.map((it) => `<label><input type="checkbox" value="${it.id}" ${it.checked ? 'checked' : ''}>${ICON.drive}<span>${esc(it.label)}${it.sub ? `<br><small class="muted">${esc(it.sub)}</small>` : ''}</span></label>`).join('')}</div>
+      <div class="row"><button class="btn ghost" data-v="0">Cancel</button><button class="btn primary" data-v="1">Save</button></div>`;
+    openModal();
+    body.onclick = (e) => {
+      const b = e.target.closest('[data-v]'); if (!b) return;
+      const picked = $$('.checks input:checked', body).map((c) => +c.value);
+      closeModal(); resolve(b.dataset.v === '1' ? picked : null);
+    };
+    modalEscape = () => { closeModal(); resolve(null); };
+  });
 }
 
 // ---------- Modals ----------
@@ -676,6 +841,7 @@ function showItem() {
   $('#vSub').textContent = fmtViewer.format(parseLocal(p.taken_at)) + (isVideo ? ` · ${fmtDur(p.duration)}` : '');
   $('#vCount').textContent = `${vIndex + 1} / ${state.next ? `${state.photos.length}+` : state.photos.length}`;
   $('#vFav').classList.toggle('on', p.favorite);
+  $('#vDelete').hidden = !!p.read_only;
   $('#vDownload').href = $('#vUnsupportedDl').href = `/media/original/${p.id}?download=1`;
   $('#vPrev').disabled = vIndex === 0;
   $('#vNext').disabled = vIndex === state.photos.length - 1 && !state.next;
@@ -709,7 +875,8 @@ async function renderInfo(p) {
   const isVideo = full.media_type === 'video';
   panel.innerHTML = `<h3>Details</h3>
     <div class="item">${ICON.cal}<div><div class="k">${esc(fmtLong.format(d))}</div>
-      <div class="v">${esc(fmtTime.format(d))} · ${src} · <button class="edit-date" id="editDate">Edit</button></div></div></div>
+      <div class="v">${esc(fmtTime.format(d))} · ${src}${full.read_only ? '' : ' · <button class="edit-date" id="editDate">Edit</button>'}</div></div></div>
+    ${full.read_only ? `<div class="item">${ICON.drive}<div><div class="k">${esc(full.source_name || 'Drive')}</div><div class="v">${esc(full.rel_path || '')} · read-only</div></div></div>` : ''}
     <div class="item">${isVideo ? ICON.film : ICON.img}<div><div class="k">${esc(full.original_name)}</div>
       <div class="v">${full.width}×${full.height}${isVideo ? ` · ${fmtDur(full.duration)}${full.video_codec ? ' · ' + esc(full.video_codec.toUpperCase()) : ''}` : ` · ${((full.width * full.height) / 1e6).toFixed(1)} MP`} · ${fmtSize(full.size)}</div></div></div>
     ${full.camera ? `<div class="item">${ICON.cam}<div><div class="k">${esc(full.camera)}</div><div class="v">${esc(full.lens ? full.lens + (camBits ? ' · ' : '') : '')}${esc(camBits)}</div></div></div>` : ''}
@@ -718,7 +885,7 @@ async function renderInfo(p) {
     ${full.albums?.length ? `<div class="item">${ICON.folder}<div class="tags">${full.albums.map((a) => `<a href="#/album/${a.id}">${esc(a.name)}</a>`).join('')}</div></div>` : ''}
     ${state.album ? `<button class="btn" id="vCover">Use as album cover</button>` : ''}`;
   $('#vCover', panel)?.addEventListener('click', async () => { await api(`/api/albums/${state.album.id}`, { method: 'PATCH', body: { cover_photo_id: p.id } }); toast('Album cover updated'); });
-  $('#editDate', panel).onclick = async () => {
+  if ($('#editDate', panel)) $('#editDate', panel).onclick = async () => {
     const v = await promptModal('Date taken', '', full.taken_at.slice(0, 16), 'datetime-local');
     if (!v) return;
     const upd = await api(`/api/photos/${p.id}`, { method: 'PATCH', body: { taken_at: v } });
@@ -872,7 +1039,7 @@ function xhrUpload(fd, onProgress) {
 async function loadStats() {
   try {
     const me = await api('/api/me');
-    $('#stats').innerHTML = `${plural(me.stats.photos, 'photo')} · ${plural(me.stats.videos, 'video')}<br>${fmtSize(me.stats.bytes)} used`;
+    $('#stats').innerHTML = `${plural(me.stats.photos, 'photo')} · ${plural(me.stats.videos, 'video')}<br>${fmtSize(me.stats.bytes)} uploaded${me.stats.drive_items ? `<br>${me.stats.drive_items.toLocaleString()} on drives` : ''}`;
   } catch {}
 }
 function emptyArt() {

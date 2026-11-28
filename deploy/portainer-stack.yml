@@ -12,12 +12,17 @@ services:
       TZ: "${TZ:-UTC}"                         # used for file dates when an item has no capture date
       MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-4096}"  # largest single upload
       TRUST_PROXY: "${TRUST_PROXY:-}"          # set to 1 behind a reverse proxy (Nginx Proxy Manager, Traefik, Caddy)
+      PICTURD_DRIVES_ROOT: /drives               # drives must be mounted inside this folder
     volumes:
       # Everything Picturd stores: accounts, database, originals, thumbnails.
       - picturd-data:/data
       # To keep the library in a host folder instead (easier to back up), replace the line above with e.g.:
       # - /srv/picturd:/data
-      # Optional, read-only folder of existing photos for bulk import:
+      # Drives: folders Picturd indexes in place (read-only). Mount each one under /drives,
+      # then add it in Picturd under Manage drives and choose who can see it. For example:
+      # - /mnt/nas/photos:/drives/nas-photos:ro
+      # - /media/usb-backup/Pictures:/drives/usb-backup:ro
+      # Optional, read-only folder of existing photos to copy into one person's library:
       # - /path/to/your/photos:/import:ro
 
 volumes:

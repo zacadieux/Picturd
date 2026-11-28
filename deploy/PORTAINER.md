@@ -40,6 +40,30 @@ All of these are optional.
 | `TRUST_PROXY` | empty | Set to `1` behind a reverse proxy |
 | `MAX_UPLOAD_MB` | `4096` | Largest single upload |
 
+## Drives (scan existing folders and disks)
+
+Picturd can index folders that already hold photos and videos, such as a NAS share, a USB disk or an old backup. It reads them in place: nothing is copied or changed, and only thumbnails are stored in Picturd's volume.
+
+1. In the stack, mount each folder under `/drives`, read-only:
+   ```yaml
+       volumes:
+         - picturd-data:/data
+         - /mnt/nas/photos:/drives/nas-photos:ro
+         - /media/usb-backup/Pictures:/drives/usb-backup:ro
+   ```
+   Then click **Update the stack**.
+2. In Picturd, open the account menu and choose **Manage drives**.
+3. Click **Add drive** and pick the folder. Give it a name, choose how often to rescan (manual, every 15 minutes, hourly, every 6 hours, daily or weekly), and tick who can see it.
+4. The first scan starts right away. Its progress shows on the page.
+
+Each person sees the drives they've been given in their sidebar, timeline, search and albums. You can also change a person's drives from **Manage users**, using **Drive access**.
+
+Drive items are read-only in Picturd: people can view, download, favorite and add them to albums, but not delete or re-date them.
+
+Rescans pick up new, changed and deleted files. If a drive is missing or empty when a scan runs, for example an unplugged USB disk, Picturd keeps its index instead of wiping it.
+
+**Remove** on a drive only deletes Picturd's index and thumbnails. It never touches the files.
+
 ## First sign-in
 
 Open `http://<your-server>:3000`. The first account you create becomes the admin. Add accounts for everyone else under **Manage users** in the account menu.

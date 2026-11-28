@@ -1,0 +1,137 @@
+// Drives: folders mounted into the container that Picturd indexes in place (read-only).
+const fs = require('fs');
+const path = require('path');
+const { db } = require('./db');
+const { indexDriveFile, isSupported, removePhotoFiles } = require('./ingest');
+
+// Folders an admin may add as drives must live under one of these roots.
+const ROOTS = (process.env.PICTURD_DRIVES_ROOT || '/drives').split(',').map((r) => r.trim()).filter(Boolean).map((r) => path.resolve(r));
+
+function within(child, parent) {
+  const rel = path.relative(parent, child);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/** Resolve a user-supplied folder to a real path inside an allowed root, or throw. */
+function resolveDrivePath(p) {
+  if (typeof p !== 'string' || !p.trim()) throw new Error('Choose a folder');
+  let real;
+  try { real = fs.realpathSync(path.resolve(p.trim())); } catch { throw new Error(`Folder not found: ${p}`); }
+  if (!fs.statSync(real).isDirectory()) throw new Error('That path is not a folder');
+  const roots = ROOTS.map((r) => { try { return fs.realpathSync(r); } catch { return r; } });
+  if (!roots.some((r) => within(real, r))) throw new Error(`Drives must be inside ${ROOTS.join(' or ')}. Mount your drive there first.`);
+  return real;
+}
+
+/** Folder picker: the allowed roots, or the sub-folders of one folder inside them. */
+function listFolders(p) {
+  if (!p) {
+    return { path: null, parent: null, folders: ROOTS.map((r) => ({ name: r, path: r, exists: fs.existsSync(r) })) };
+  }
+  const real = resolveDrivePath(p);
+  const folders = fs.readdirSync(real, { withFileTypes: true })
+    .filter((e) => (e.isDirectory() || e.isSymbolicLink()) && !e.name.startsWith('.'))
+    .map((e) => ({ name: e.name, path: path.join(real, e.name) }))
+    .filter((f) => { try { return fs.statSync(f.path).isDirectory(); } catch { return false; } })
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const isRoot = ROOTS.some((r) => { try { return fs.realpathSync(r) === real; } catch { return false; } });
+  return { path: real, parent: isRoot ? '' : path.dirname(real), folders };
+}
+
+// ---------- Scanning ----------
+const progress = new Map(); // sourceId -> live progress of a running or queued scan
+const queue = [];
+let running = false;
+
+function scanStatus(id) { return progress.get(id) || null; }
+
+function requestScan(id) {
+  if (progress.has(id)) return progress.get(id);
+  const p = { state: 'queued', found: 0, added: 0, updated: 0, removed: 0, errors: 0, lastError: null, current: null };
+  progress.set(id, p);
+  queue.push(id);
+  runQueue();
+  return p;
+}
+
+async function runQueue() {
+  if (running) return;
+  running = true;
+  try {
+    while (queue.length) {
+      const id = queue.shift();
+      try { await scanSource(id, progress.get(id)); }
+      catch (e) { console.error(`Scan of drive ${id} failed:`, e); }
+      finally { progress.delete(id); }
+    }
+  } finally { running = false; }
+}
+
+async function* walk(root, dir = root) {
+  let entries;
+  try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return; }
+  for (const e of entries) {
+    if (e.name.startsWith('.') || e.name === '@eaDir' || e.name === '#recycle') continue; // hidden, Synology thumbnails, recycle bins
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) yield* walk(root, full);
+    else if (e.isFile() && isSupported(e.name)) yield full;
+  }
+}
+
+async function scanSource(id, p) {
+  const src = db.prepare('SELECT * FROM sources WHERE id = ?').get(id);
+  if (!src) return;
+  p.state = 'scanning';
+  const finish = (status) => db.prepare("UPDATE sources SET last_scan_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), last_scan_status = ? WHERE id = ?").run(status, id);
+  if (!fs.existsSync(src.path)) return finish('error: folder not found (is the drive mounted?)');
+
+  const known = new Map(db.prepare('SELECT id, rel_path, size, file_mtime, stored_name, source_id FROM photos WHERE source_id = ?').all(id).map((r) => [r.rel_path, r]));
+  const seen = new Set();
+  const del = db.prepare('DELETE FROM photos WHERE id = ?');
+
+  for await (const full of walk(src.path)) {
+    const rel = path.relative(src.path, full);
+    let stat;
+    try { stat = await fs.promises.stat(full); } catch { continue; }
+    seen.add(rel);
+    p.found++;
+    const old = known.get(rel);
+    if (old && old.size === stat.size && Math.abs((old.file_mtime || 0) - stat.mtimeMs) < 1) continue;
+    p.current = rel;
+    try {
+      if (old) {
+        // Changed on disk: re-read it, keeping the same row so favorites and albums survive.
+        await indexDriveFile(id, src.path, rel, stat, old.id);
+        p.updated++;
+      } else {
+        await indexDriveFile(id, src.path, rel, stat);
+        p.added++;
+      }
+    } catch (e) {
+      p.errors++; p.lastError = `${rel}: ${e.message}`;
+    }
+  }
+  p.current = null;
+
+  // Files that disappeared. If nothing at all was found but we had items, the drive is
+  // probably unmounted or empty by accident: keep the index rather than wiping it.
+  if (seen.size === 0 && known.size > 0) return finish(`warning: no files found, kept ${known.size} indexed items (is the drive mounted?)`);
+  for (const [rel, row] of known) {
+    if (!seen.has(rel)) { del.run(row.id); removePhotoFiles(row); p.removed++; }
+  }
+  const parts = [`${p.found} items`, p.added && `${p.added} new`, p.updated && `${p.updated} updated`, p.removed && `${p.removed} removed`, p.errors && `${p.errors} failed`].filter(Boolean);
+  finish(`${p.errors ? 'warning' : 'ok'}: ${parts.join(', ')}${p.lastError ? ` (last error: ${p.lastError})` : ''}`);
+}
+
+// Rescan drives on their schedule. Checked every minute; a scan never overlaps itself.
+function startScheduler() {
+  const tick = () => {
+    const due = db.prepare(`SELECT id FROM sources WHERE enabled = 1 AND scan_interval_min > 0
+      AND (last_scan_at IS NULL OR julianday('now') - julianday(last_scan_at) >= scan_interval_min / 1440.0)`).all();
+    for (const { id } of due) requestScan(id);
+  };
+  setTimeout(tick, 5000).unref();
+  setInterval(tick, 60e3).unref();
+}
+
+module.exports = { ROOTS, resolveDrivePath, listFolders, requestScan, scanStatus, startScheduler };

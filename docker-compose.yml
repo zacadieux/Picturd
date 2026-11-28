@@ -14,9 +14,15 @@ services:
       TZ: "${TZ:-UTC}"
       # Set to 1 when running behind a reverse proxy (Caddy, Traefik, nginx) so secure cookies work.
       TRUST_PROXY: "${TRUST_PROXY:-}"
+      # Drives must be mounted inside this folder.
+      PICTURD_DRIVES_ROOT: /drives
     volumes:
       # Library: originals, thumbnails, previews and the SQLite database (accounts included).
       - ./data:/data
+      # Drives: folders Picturd indexes in place (read-only). Mount each one under /drives,
+      # then add it in Picturd under Manage drives and choose who can see it. For example:
+      # - /mnt/nas/photos:/drives/nas-photos:ro
+      # - /media/usb-backup/Pictures:/drives/usb-backup:ro
       # Optional: a folder of existing photos/videos to bulk-import (read-only).
       #   docker compose exec picturd node src/import.js --user <username> /import
       - "${PICTURD_IMPORT_DIR:-./import}:/import:ro"

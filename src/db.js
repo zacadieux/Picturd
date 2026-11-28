@@ -16,7 +16,7 @@ const db = new Database(path.join(DATA_DIR, 'picturd.db'));
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const PHOTOS_TABLE = `
 CREATE TABLE photos (
@@ -47,9 +47,9 @@ CREATE TABLE photos (
   UNIQUE (user_id, sha256)
 )`;
 
-function migrate() {
+function migrateV2() {
   const version = db.pragma('user_version', { simple: true });
-  if (version >= SCHEMA_VERSION) return;
+  if (version >= 2) return;
   const hasPhotos = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='photos'").get();
 
   db.exec(`
@@ -115,12 +115,52 @@ function migrate() {
       CREATE INDEX IF NOT EXISTS idx_albums_user ON albums(user_id);
       CREATE INDEX IF NOT EXISTS idx_album_photos_photo ON album_photos(photo_id);
     `);
-    db.pragma(`user_version = ${SCHEMA_VERSION}`);
+    db.pragma('user_version = 2');
   });
   // Table rebuilds need FK enforcement off; the pragma is ignored inside a transaction.
   db.pragma('foreign_keys = OFF');
   try { tx(); } finally { db.pragma('foreign_keys = ON'); }
 }
-migrate();
+
+// v2 -> v3: drives (folders indexed in place), per-user drive access, per-user favorites.
+function migrateV3() {
+  if (db.pragma('user_version', { simple: true }) >= 3) return;
+  db.transaction(() => {
+    db.exec(`
+      CREATE TABLE sources (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        path TEXT NOT NULL UNIQUE,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        scan_interval_min INTEGER NOT NULL DEFAULT 360,   -- 0 = manual only
+        last_scan_at TEXT,
+        last_scan_status TEXT,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+      );
+      CREATE TABLE source_access (
+        source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        PRIMARY KEY (source_id, user_id)
+      );
+      CREATE INDEX idx_source_access_user ON source_access(user_id);
+      CREATE TABLE favorites (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+        PRIMARY KEY (user_id, photo_id)
+      );
+      CREATE INDEX idx_favorites_photo ON favorites(photo_id);
+      ALTER TABLE photos ADD COLUMN source_id INTEGER REFERENCES sources(id) ON DELETE CASCADE;
+      ALTER TABLE photos ADD COLUMN rel_path TEXT;          -- path inside the drive
+      ALTER TABLE photos ADD COLUMN file_mtime REAL;        -- for change detection on rescans
+      CREATE UNIQUE INDEX idx_photos_source_path ON photos(source_id, rel_path) WHERE source_id IS NOT NULL;
+      CREATE INDEX idx_photos_source_taken ON photos(source_id, taken_at DESC, id DESC) WHERE source_id IS NOT NULL;
+      INSERT INTO favorites (user_id, photo_id) SELECT user_id, id FROM photos WHERE favorite = 1 AND user_id IS NOT NULL;
+    `);
+    db.pragma('user_version = 3');
+  })();
+}
+
+migrateV2();
+migrateV3();
 
 module.exports = { db, DIRS };

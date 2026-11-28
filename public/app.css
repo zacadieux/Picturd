@@ -293,3 +293,39 @@ kbd { font: 600 12px ui-monospace, monospace; background: var(--panel-2); border
   .stat-row { grid-template-columns: repeat(2, 1fr); }
   .two { grid-template-columns: 1fr; }
 }
+
+/* Drives */
+.side-section { display: flex; flex-direction: column; gap: 2px; margin-top: -6px; }
+.side-label { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); padding: 0 12px 6px; }
+.sidebar nav a .count { margin-left: auto; font-size: 12px; color: var(--muted); font-weight: 500; }
+.tile .badges .drv { opacity: .9; }
+.drive-card { display: flex; flex-direction: column; gap: 12px; }
+.drive-top { display: flex; align-items: flex-start; gap: 14px; }
+.drive-icon { width: 44px; height: 44px; border-radius: 12px; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; flex: none; }
+.drive-icon svg { width: 24px; height: 24px; }
+.drive-top .info { flex: 1; min-width: 0; }
+.drive-top .info b { font-size: 16px; }
+.drive-top .info code { display: block; font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; background: var(--muted); }
+.dot.on { background: #3f9f5a; } .dot.off { background: var(--danger); } .dot.busy { background: var(--accent-2); animation: pulse .8s infinite alternate; }
+.drive-meta { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--muted); }
+.drive-status { font-size: 13px; background: var(--panel-2); border-radius: 8px; padding: 8px 12px; color: var(--muted); word-break: break-word; }
+.drive-status.warn { color: #b9770e; } .drive-status.err { color: var(--danger); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.chip-user { display: inline-flex; align-items: center; gap: 6px; background: var(--panel-2); border-radius: 999px; padding: 3px 10px 3px 3px; font-size: 13px; }
+.chip-user .avatar { width: 22px; height: 22px; font-size: 11px; }
+.drive-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.picker { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin-bottom: 14px; }
+.picker .crumb { padding: 9px 12px; background: var(--panel-2); font: 12.5px ui-monospace, monospace; display: flex; align-items: center; gap: 8px; overflow-x: auto; white-space: nowrap; }
+.picker .crumb button { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 0; font: inherit; }
+.picker .list { max-height: 220px; overflow-y: auto; margin: 0; padding: 4px; }
+.picker .list button { width: 100%; display: flex; align-items: center; gap: 10px; border: 0; background: none; padding: 7px 8px; border-radius: 8px; cursor: pointer; text-align: left; font-size: 14px; }
+.picker .list button:hover { background: var(--panel-2); }
+.picker .list .empty-f { padding: 12px; color: var(--muted); font-size: 13px; }
+.checks { display: flex; flex-direction: column; gap: 2px; margin-bottom: 16px; max-height: 240px; overflow-y: auto; }
+.checks label { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 8px; cursor: pointer; font-size: 14px; }
+.checks label:hover { background: var(--panel-2); }
+.checks input { accent-color: var(--accent); width: 16px; height: 16px; }
+.hint { font-size: 13px; color: var(--muted); margin: -6px 0 14px; }
+.help-box { font-size: 13.5px; color: var(--muted); line-height: 1.55; }
+.help-box code { background: var(--panel-2); padding: 1px 6px; border-radius: 5px; font-size: 12.5px; color: var(--ink); }
