@@ -404,6 +404,11 @@ test('duplicates: exact copies across library and drives, look-alikes, keep sugg
   assert.ok(similar);
   assert.deepEqual(similar.photos.map((p) => p.original_name), ['dog.jpg', 'dog-small.jpg'], 'bigger one first, as the keeper');
   assert.equal(r.groups.some((g) => g.photos.some((p) => p.original_name === 'tree.jpg')), false);
+  // Totals for "Delete all duplicates" cover look-alikes too, and sets past the limit are listed.
+  assert.equal(r.similar.removable, r.groups.filter((g) => g.kind === 'similar').reduce((n, g) => n + g.removable.length, 0));
+  const small = await sam.get('/api/duplicates?limit=1');
+  assert.equal(small.groups.length + small.more.length, r.total);
+  assert.equal(typeof r.drive_only, 'number');
   assert.equal(r.groups.some((g) => g.photos.some((p) => 'qhash' in p || 'phash' in p)), false, 'fingerprints are not sent');
   // Kim can't see sam's uploads or the drive: no groups.
   assert.equal((await kim.get('/api/duplicates')).total, 0);
