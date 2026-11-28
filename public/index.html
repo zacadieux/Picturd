@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Picturd</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="#/">
+      <img src="/favicon.svg" alt="" width="28" height="28"><span>Picturd</span>
+    </a>
+    <nav>
+      <a href="#/" data-nav="timeline"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4z M4 15l4-4 4 4 3-3 5 5" /></svg>Timeline</a>
+      <a href="#/albums" data-nav="albums"><svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v10H3z" /></svg>Albums</a>
+      <a href="#/favorites" data-nav="favorites"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z" /></svg>Favorites</a>
+    </nav>
+    <div class="side-foot" id="stats"></div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <button class="icon-btn menu-btn" id="menuBtn" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <form class="search" id="searchForm" autocomplete="off">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>
+        <input id="searchInput" type="search" placeholder="Search by date or filename: june 2024, 2023-08-14, IMG_42">
+        <button type="button" class="chip" id="dateFilterBtn" title="Filter by date range">Dates</button>
+      </form>
+      <div class="date-pop" id="datePop" hidden>
+        <label>From <input type="date" id="fromDate"></label>
+        <label>To <input type="date" id="toDate"></label>
+        <div class="row"><button class="btn ghost" id="clearDates" type="button">Clear</button><button class="btn" id="applyDates" type="button">Apply</button></div>
+      </div>
+      <label class="btn primary upload-btn">
+        <svg viewBox="0 0 24 24"><path d="M12 16V4M6 10l6-6 6 6M4 20h16"/></svg><span>Upload</span>
+        <input type="file" id="fileInput" multiple accept="image/jpeg,image/png,image/webp,image/gif,image/tiff,image/avif" hidden>
+      </label>
+    </header>
+
+    <div class="selbar" id="selbar" hidden>
+      <button class="icon-btn" id="selClear" aria-label="Clear selection"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <span id="selCount">0 selected</span>
+      <div class="spacer"></div>
+      <button class="btn ghost" id="selFav">Favorite</button>
+      <button class="btn ghost" id="selAlbum">Add to album</button>
+      <button class="btn ghost" id="selRemove" hidden>Remove from album</button>
+      <button class="btn danger" id="selDelete">Delete</button>
+    </div>
+
+    <main id="view"></main>
+  </div>
+
+  <div class="viewer" id="viewer" hidden>
+    <div class="viewer-stage">
+      <img id="viewerImg" alt="">
+      <button class="nav prev" id="vPrev" aria-label="Previous"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <button class="nav next" id="vNext" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+    </div>
+    <div class="viewer-top">
+      <button class="icon-btn" id="vClose" aria-label="Close (Esc)"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <div class="v-title" id="vTitle"></div>
+      <div class="spacer"></div>
+      <button class="icon-btn" id="vFav" aria-label="Favorite (F)"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg></button>
+      <button class="icon-btn" id="vAlbum" aria-label="Add to album"><svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v10H3z M12 12v5 M9.5 14.5h5"/></svg></button>
+      <a class="icon-btn" id="vDownload" aria-label="Download original"><svg viewBox="0 0 24 24"><path d="M12 4v12M6 10l6 6 6-6M4 20h16"/></svg></a>
+      <button class="icon-btn" id="vInfo" aria-label="Info (I)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg></button>
+      <button class="icon-btn" id="vDelete" aria-label="Delete"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg></button>
+    </div>
+    <aside class="viewer-info" id="vInfoPanel" hidden></aside>
+  </div>
+
+  <div class="dropzone" id="dropzone" hidden><div>Drop photos to upload</div></div>
+  <div class="uploads" id="uploads" hidden></div>
+  <div class="modal-back" id="modal" hidden><div class="modal" id="modalBody"></div></div>
+  <div class="toast" id="toast" hidden></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

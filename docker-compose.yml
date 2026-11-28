@@ -1,0 +1,20 @@
+services:
+  picturd:
+    build: .
+    image: picturd:latest
+    container_name: picturd
+    restart: unless-stopped
+    ports:
+      - "${PICTURD_PORT:-3000}:3000"
+    environment:
+      # Set a password to require sign-in (any username works). Leave empty for no auth.
+      PICTURD_PASSWORD: "${PICTURD_PASSWORD:-}"
+      MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-200}"
+      # Timezone used to interpret file dates for photos without EXIF.
+      TZ: "${TZ:-UTC}"
+    volumes:
+      # Library: originals, thumbnails, previews and the SQLite database.
+      - ./data:/data
+      # Optional: a folder of existing photos to bulk-import (read-only).
+      # Run: docker compose exec picturd node src/import.js /import
+      - "${PICTURD_IMPORT_DIR:-./import}:/import:ro"
