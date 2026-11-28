@@ -39,7 +39,7 @@ GitHub Actions publishes a multi-arch image (amd64 and arm64) to `ghcr.io/zacadi
 cp .env.example .env      # optional: port, timezone, upload limit
 docker compose up -d      # pulls ghcr.io/zacadieux/picturd:latest
 # or build from this checkout instead:
-docker compose up -d --build
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
 
 Then open http://localhost:3000 and create the first account. That account is the admin.

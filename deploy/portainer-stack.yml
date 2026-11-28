@@ -1,11 +1,13 @@
 # Picturd stack for Portainer: Stacks > Add stack > Web editor (paste this),
 # or Stacks > Add stack > Repository (https://github.com/zacadieux/Picturd, compose path deploy/portainer-stack.yml).
 # The image is published by GitHub Actions for amd64 and arm64; Portainer pulls the right one.
+# Tags: latest (newest), a version such as 0.10.0, or 0.10 (newest 0.10.x). Set PICTURD_TAG to pin one.
 services:
   picturd:
     image: ghcr.io/zacadieux/picturd:${PICTURD_TAG:-latest}
     container_name: picturd
     restart: unless-stopped
+    stop_grace_period: 15s                     # time to finish writes on update/stop
     ports:
       - "${PICTURD_PORT:-3000}:3000"
     environment:
@@ -13,15 +15,17 @@ services:
       MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-4096}"  # largest single upload
       TRASH_DAYS: "${TRASH_DAYS:-30}"          # deleted items are kept this long
       TRUST_PROXY: "${TRUST_PROXY:-}"          # set to 1 behind a reverse proxy (Nginx Proxy Manager, Traefik, Caddy)
+      SCAN_CONCURRENCY: "${SCAN_CONCURRENCY:-3}"  # files a drive scan indexes at once (1-8); lower on a slow NAS
+      DUPLICATE_SIMILARITY: "${DUPLICATE_SIMILARITY:-4}"  # how alike look-alike duplicates must be (0-12, lower = stricter)
       PICTURD_DRIVES_ROOT: /drives               # drives must be mounted inside this folder
     volumes:
       # Everything Picturd stores: accounts, database, originals, thumbnails.
       - picturd-data:/data
       # To keep the library in a host folder instead (easier to back up), replace the line above with e.g.:
       # - /srv/picturd:/data
-      # Drives: folders Picturd can index in place, read-only. Picturd only sees what's mounted
-      # under /drives. These two make the host's disks, NAS shares and USB drives browsable when
-      # you add a drive (account menu > Drives > Add drive). Picturd never writes to read-only (:ro) folders.
+      # Drives: folders Picturd indexes in place. Picturd only sees what's mounted under /drives.
+      # These two make the host's disks, NAS shares and USB drives browsable when you add a drive
+      # (Settings > Drives > Add drive). Picturd never writes to read-only (:ro) folders.
       # To allow uploads into one drive, mount just that folder without :ro (see PORTAINER.md).
       - /mnt:/drives/mnt:ro
       - /media:/drives/media:ro
