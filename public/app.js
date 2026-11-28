@@ -248,6 +248,7 @@ async function route() {
   if (parts[0] === 'users' || parts[0] === 'drives') return (location.hash = `#/settings/${parts[0]}`);
   if (parts[0] === 'settings') return renderSettings(parts[1] || 'profile');
   if (parts[0] === 'trash') return renderTrash();
+  if (parts[0] === 'duplicates') return renderDuplicates();
   if (parts[0] === 'drive' && parts[1]) {
     const d = (state.myDrives || []).find((x) => x.id === +parts[1]);
     return renderMediaView({ source: parts[1] }, { title: d?.name || 'Drive', sub: d?.uploads ? 'Drive · uploads go into its "Picturd uploads" folder' : 'Drive · read-only', emptyTitle: 'Nothing here yet', emptyText: 'This drive has no photos or videos indexed yet. If it was just added, the first scan may still be running.' });
@@ -533,6 +534,72 @@ async function renderTrash() {
     const r = await api('/api/trash/empty', { method: 'POST' });
     toast(`Deleted ${plural(r.count, 'item')} forever`); loadStats(); route();
   };
+}
+
+// ---------- Duplicates ----------
+// Exact copies and look-alikes, a group per card. The suggested copy to keep is first; "Keep
+// this" picks another. Only your own uploads can go to the trash; drive copies stay on the drive.
+async function renderDuplicates() {
+  const token = (state.route = Symbol()); state.photos = []; state.byId.clear(); state.next = null;
+  let d;
+  try { d = await api('/api/duplicates'); } catch (e) { view.innerHTML = `<div class="empty"><h2>Couldn't load duplicates</h2><p>${esc(e.message)}</p></div>`; return; }
+  if (token !== state.route) return;
+  const groups = d.groups;
+  groups.forEach((g) => g.photos.forEach((p) => { state.photos.push(p); state.byId.set(p.id, p); }));
+  const where = (p) => (p.source_id ? `${ICON.drive}<span>${esc(p.source_name || 'Drive')}${p.rel_path && p.rel_path.includes('/') ? ` · ${esc(p.rel_path.slice(0, p.rel_path.lastIndexOf('/')))}` : ''}</span>` : `${ICON.img}<span>My library</span>`);
+  const card = (g) => {
+    const keep = g.keep;
+    const others = g.photos.filter((p) => p.id !== keep && p.mine).length;
+    const drives = g.photos.filter((p) => p.id !== keep && !p.mine).length;
+    return `<section class="dupe-group" data-key="${g.key}">
+      <div class="dupe-head"><span class="pill ${g.kind}">${g.kind === 'exact' ? 'Exact copies' : 'Look alike'}</span>
+        <span class="muted small">${plural(g.photos.length, 'item')}${g.reclaim ? ` · ${fmtSize(g.reclaim)} to free` : ''}</span>
+        <div class="spacer"></div>
+        <button class="btn ghost small" data-dismiss>Not duplicates</button>
+        <button class="btn small ${others ? 'primary' : ''}" data-clean ${others ? '' : 'disabled'} title="${others ? '' : 'Only your own uploads can be moved to the trash. Copies on drives stay on the drive.'}">${others ? `Move ${plural(others, 'other')} to trash` : 'Nothing to remove'}</button></div>
+      <div class="dupe-items">${g.photos.map((p) => `<figure class="dupe ${p.id === keep ? 'keep' : ''}" data-id="${p.id}">
+          <button class="thumb" data-open title="Open">${p.media_type === 'video' ? '<span class="vid">▶</span>' : ''}<img loading="lazy" src="/media/thumb/${p.id}?v=${p.v || ''}" alt=""></button>
+          <figcaption>${p.id === keep ? '<b class="keep-tag">Keep</b>' : `<button class="link" data-keep>Keep this</button>`}
+            <div class="name" title="${esc(p.original_name)}">${esc(p.original_name)}</div>
+            <div class="meta">${p.width && p.height ? `${p.width}×${p.height} · ` : ''}${fmtSize(p.size)}</div>
+            <div class="meta">${fmtDayYear.format(parseLocal(p.taken_at))}</div>
+            <div class="where">${where(p)}</div></figcaption></figure>`).join('')}</div>
+      ${drives && !others ? '<p class="muted small" style="margin:8px 0 0">The other copies are on drives, which are read-only here. Delete them on the drive if you don\'t need them.</p>' : ''}
+    </section>`;
+  };
+  const checking = d.checking ? `<div class="notice">${ICON.scan}<span>Checking older photos and videos for duplicates: ${d.checking.done.toLocaleString()} of ${d.checking.total.toLocaleString()}. This page updates as it goes.</span></div>` : '';
+  view.innerHTML = `<div id="dupes"><div class="page-head"><h1>Duplicates</h1>
+      <div class="sub">${[d.exact.groups && `${plural(d.exact.groups, 'set')} of exact copies`, d.similar.groups && `${plural(d.similar.groups, 'set')} that look alike`].filter(Boolean).join(' · ')}</div>
+      <div class="actions">${d.exact.removable ? `<button class="btn primary" id="cleanAll">${ICON.trash}Remove all exact copies (${fmtSize(d.exact.bytes)})</button>` : ''}</div></div>
+    ${checking}
+    ${groups.length ? groups.map(card).join('') : `<div class="empty"><h2>No duplicates found</h2><p>Picturd compares everything in your library and on your drives: exact copies of the same file, and photos that look the same after resizing or re-saving.</p></div>`}
+    ${d.total > groups.length ? `<p class="muted small">Showing the first ${groups.length} of ${d.total} sets. Clean these up to see more.</p>` : ''}
+    <p class="muted small" style="margin-top:24px"><button class="link" id="resetDismissed">Show sets I marked as not duplicates</button></p></div>`;
+  if (d.checking) setTimeout(() => { if (token === state.route) renderDuplicates(); }, 4000);
+  const byKey = new Map(groups.map((g) => [g.key, g]));
+  $('#dupes').onclick = async (e) => {
+    const sec = e.target.closest('.dupe-group'), g = sec && byKey.get(sec.dataset.key);
+    const fig = e.target.closest('.dupe');
+    if (e.target.closest('[data-open]') && fig) return openViewer(+fig.dataset.id);
+    if (!g) return;
+    if (e.target.closest('[data-keep]')) {
+      g.keep = +fig.dataset.id;
+      g.reclaim = g.photos.filter((p) => p.id !== g.keep && p.mine).reduce((n, p) => n + (p.size || 0), 0);
+      return (sec.outerHTML = card(g));
+    }
+    if (e.target.closest('[data-dismiss]')) {
+      await api('/api/duplicates/dismiss', { method: 'POST', body: { key: g.key } });
+      toast('Got it. This set won\'t be shown again.'); return renderDuplicates();
+    }
+    if (e.target.closest('[data-clean]')) return trashItems(g.photos.filter((p) => p.id !== g.keep && p.mine).map((p) => p.id), () => renderDuplicates());
+  };
+  const all = $('#cleanAll');
+  if (all) all.onclick = async () => {
+    const ids = groups.filter((g) => g.kind === 'exact').flatMap((g) => g.photos.filter((p) => p.id !== g.keep && p.mine).map((p) => p.id));
+    if (!(await confirmModal(`Move ${plural(ids.length, 'exact copy', 'exact copies')} to the trash?`, `One copy of each is kept: the largest, preferring one on a drive. You can restore them from Trash for ${state.trashDays || 30} days.`, 'Move to trash'))) return;
+    trashItems(ids, () => renderDuplicates());
+  };
+  $('#resetDismissed').onclick = async () => { const r = await api('/api/duplicates/reset-dismissed', { method: 'POST' }); toast(r.count ? `Showing ${plural(r.count, 'set')} again` : 'Nothing was hidden'); renderDuplicates(); };
 }
 
 // ---------- Albums ----------
@@ -1406,7 +1473,7 @@ async function uploadFiles(files) {
   const render = (title) => {
     box.innerHTML = `<div class="h"><span>${title}</span><button class="icon-btn" style="width:28px;height:28px" aria-label="Hide" onclick="this.closest('.uploads').hidden=true"><svg viewBox="0 0 24 24" style="width:16px;height:16px"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
       <div class="bar"><i style="width:${Math.round((sent / total) * 100)}%"></i></div>
-      <div class="d">${counts.added} added${counts.restored ? ` · ${counts.restored} restored from trash` : ''}${counts.duplicate ? ` · ${counts.duplicate} already in library` : ''}${counts.error ? ` · ${counts.error} failed` : ''}${counts.unsupported ? ` · ${counts.unsupported} skipped` : ''}</div>
+      <div class="d">${counts.added} added${counts.restored ? ` · ${counts.restored} restored from trash` : ''}${counts.duplicate ? ` · ${counts.duplicate} already in library` : ''}${counts.onDrive ? ` · ${counts.onDrive} also on a drive (<a href="#/duplicates">see Duplicates</a>)` : ''}${counts.error ? ` · ${counts.error} failed` : ''}${counts.unsupported ? ` · ${counts.unsupported} skipped` : ''}</div>
       ${current ? `<div class="cur">${esc(current)}</div>` : ''}${errors.length ? `<div class="cur" style="color:var(--danger)">${esc(errors.slice(-1)[0])}</div>` : ''}`;
   };
   render(label);
@@ -1427,7 +1494,7 @@ async function uploadFiles(files) {
         sent = base + Math.min(loaded, batchSize);
         render(loaded >= batchSize ? 'Processing…' : label);
       });
-      res.results.forEach((r) => { counts[r.status] = (counts[r.status] || 0) + 1; if (r.status === 'error') errors.push(`${r.name}: ${r.error}`); });
+      res.results.forEach((r) => { counts[r.status] = (counts[r.status] || 0) + 1; if (r.on_drive) counts.onDrive = (counts.onDrive || 0) + 1; if (r.status === 'error') errors.push(`${r.name}: ${r.error}`); });
     } catch (e) { counts.error += batch.length; errors.push(e.message); }
     sent = base + batchSize;
   }

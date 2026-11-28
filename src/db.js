@@ -16,7 +16,7 @@ const db = new Database(path.join(DATA_DIR, 'picturd.db'));
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 
 const PHOTOS_TABLE = `
 CREATE TABLE photos (
@@ -203,6 +203,24 @@ if (db.pragma('user_version', { simple: true }) < 6) {
   db.transaction(() => {
     db.exec('ALTER TABLE sources ADD COLUMN allow_uploads INTEGER NOT NULL DEFAULT 0');
     db.pragma('user_version = 6');
+  })();
+}
+// v6 -> v7: fingerprints for finding duplicates. qhash = same file (size plus its first and last
+// 64 KB); phash = looks the same (a 64-bit difference hash of the thumbnail). Filled in at
+// indexing time, and in the background for items indexed before v7.
+if (db.pragma('user_version', { simple: true }) < 7) {
+  db.transaction(() => {
+    db.exec(`
+      ALTER TABLE photos ADD COLUMN qhash TEXT;
+      ALTER TABLE photos ADD COLUMN phash TEXT;
+      CREATE INDEX idx_photos_qhash ON photos(qhash) WHERE qhash IS NOT NULL;
+      CREATE TABLE duplicate_dismissals (           -- "these are not duplicates", per person
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        group_key TEXT NOT NULL,                     -- sorted photo ids of the group
+        PRIMARY KEY (user_id, group_key)
+      );
+    `);
+    db.pragma('user_version = 7');
   })();
 }
 // The timeline mixes uploads and drives, so it pages through all photos by date. Without this

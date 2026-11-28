@@ -8,6 +8,7 @@ const drives = require('./drives');
 const { parseQuery } = require('./search');
 const auth = require('./auth');
 const { streamZip } = require('./zip');
+const dupes = require('./dupes');
 
 const PORT = +process.env.PORT || 3000;
 // Subquery: ids of enabled drives a user (bound parameter) can see.
@@ -284,7 +285,7 @@ const upload = multer({ dest: DIRS.tmp, limits: { fileSize: MAX_UPLOAD_MB * 1024
 
 function publicPhoto(p) {
   if (!p) return p;
-  const { sha256, stored_name, user_id, file_mtime, fav, favorite, ...rest } = p;
+  const { sha256, stored_name, user_id, file_mtime, fav, favorite, qhash, phash, ...rest } = p;
   // v changes whenever the file does (drive rescans), so cached thumbnails refresh.
   return { ...rest, favorite: !!(fav ?? favorite), read_only: !!p.source_id, v: sha256 ? sha256.slice(0, 10) : undefined };
 }
@@ -342,7 +343,10 @@ app.post('/api/photos', upload.array('files', 500), async (req, res) => {
     const mtime = +mtimes[i] || undefined;
     const r = source ? await ingestToDrive(f.path, name, { source, username: req.user.username, mtime })
       : await ingestFile(f.path, name, { userId: req.user.id, move: true, mtime });
-    results.push({ status: r.status, name: r.name, error: r.error, photo: publicPhoto(r.photo) });
+    // Added to the library, but the same file is already on a drive this person sees: say so.
+    const onDrive = !source && r.status === 'added' && r.photo?.qhash
+      && !!db.prepare(`SELECT 1 FROM photos p WHERE p.qhash = ? AND p.source_id IN (${ACCESSIBLE_SOURCES}) LIMIT 1`).get(r.photo.qhash, req.user.id);
+    results.push({ status: r.status, name: r.name, error: r.error, photo: publicPhoto(r.photo), ...(onDrive && { on_drive: true }) });
   }
   if (source && results.some((r) => r.status === 'added')) drives.syncAutoAlbums(source.id);
   const album = req.body?.albumId && ownAlbum(req, req.body.albumId);
@@ -454,6 +458,49 @@ app.get('/api/timeline', (req, res) => {
   const uploadsOnly = req.query.source === 'uploads' ? ' AND p.source_id IS NULL' : '';
   const rows = db.prepare(`SELECT substr(taken_at,1,7) AS month, COUNT(*) AS count FROM photos p WHERE ${LIVE}${uploadsOnly} GROUP BY month ORDER BY month DESC`).all(req.user.id, req.user.id);
   res.json({ months: rows, total: rows.reduce((s, r) => s + r.count, 0) });
+});
+
+// ---------- Duplicates ----------
+// Groups of items that are the same file, or look the same, among what this person can see.
+const groupKey = (g) => g.map((p) => p.id).sort((a, b) => a - b).join(',');
+app.get('/api/duplicates', (req, res) => {
+  const uid = req.user.id;
+  if (!dupes.backfill.running && db.prepare('SELECT 1 FROM photos WHERE qhash IS NULL OR phash IS NULL LIMIT 1').get()) dupes.runBackfill();
+  const rows = db.prepare(`SELECT p.*, s.name AS source_name FROM photos p LEFT JOIN sources s ON s.id = p.source_id WHERE ${LIVE}`).all(uid, uid);
+  const dismissed = new Set(db.prepare('SELECT group_key FROM duplicate_dismissals WHERE user_id = ?').all(uid).map((r) => r.group_key));
+  const favs = new Set(db.prepare('SELECT photo_id FROM favorites WHERE user_id = ?').all(uid).map((r) => r.photo_id));
+  const groups = dupes.groupDuplicates(rows).map((g) => {
+    const keep = dupes.pickKeeper(g);
+    const exact = g.every((p) => p.qhash && p.qhash === g[0].qhash);
+    // What "keep one" would move to the trash: your own uploads other than the keeper.
+    const removable = g.filter((p) => p.id !== keep.id && p.user_id === uid);
+    return {
+      key: groupKey(g), kind: exact ? 'exact' : 'similar', keep: keep.id,
+      removable: removable.map((p) => p.id), reclaim: removable.reduce((n, p) => n + (p.size || 0), 0),
+      photos: g.sort((a, b) => (a.id === keep.id ? -1 : b.id === keep.id ? 1 : a.id - b.id))
+        .map((p) => ({ ...publicPhoto({ ...p, fav: favs.has(p.id) }), rel_path: p.rel_path, mine: p.user_id === uid })),
+    };
+  }).filter((g) => !dismissed.has(g.key))
+    .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'exact' ? -1 : 1) || b.reclaim - a.reclaim || (a.photos[0].taken_at < b.photos[0].taken_at ? 1 : -1));
+  const sum = (k, f) => groups.filter((g) => g.kind === k).reduce((n, g) => n + f(g), 0);
+  res.json({
+    groups: groups.slice(0, +req.query.limit || 300),
+    total: groups.length,
+    exact: { groups: sum('exact', () => 1), removable: sum('exact', (g) => g.removable.length), bytes: sum('exact', (g) => g.reclaim) },
+    similar: { groups: sum('similar', () => 1) },
+    checking: dupes.backfill.running ? { done: dupes.backfill.done, total: dupes.backfill.total } : null,
+  });
+});
+// "These aren't duplicates": hide this exact group from now on.
+app.post('/api/duplicates/dismiss', (req, res) => {
+  const key = String(req.body.key || '');
+  if (!/^\d+(,\d+)+$/.test(key)) return res.status(400).json({ error: 'Bad group' });
+  db.prepare('INSERT OR IGNORE INTO duplicate_dismissals (user_id, group_key) VALUES (?, ?)').run(req.user.id, key);
+  res.json({ ok: true });
+});
+app.post('/api/duplicates/reset-dismissed', (req, res) => {
+  const n = db.prepare('DELETE FROM duplicate_dismissals WHERE user_id = ?').run(req.user.id).changes;
+  res.json({ ok: true, count: n });
 });
 
 // ---------- Zip downloads ----------
@@ -601,6 +648,7 @@ purgeExpiredTrash();
 if (require.main === module) {
   const server = app.listen(PORT, () => console.log(`Picturd listening on http://0.0.0.0:${PORT} (data: ${DIRS.root}, drives under: ${drives.ROOTS.join(', ')})`));
   drives.startScheduler();
+  setTimeout(() => dupes.runBackfill().catch((e) => console.error('Fingerprinting:', e.message)), 15000).unref();
   setInterval(auth.pruneSessions, 6 * 3600e3).unref();
   setInterval(purgeExpiredTrash, 3600e3).unref();
   // Docker sends SIGTERM on stop/update. Node as PID 1 ignores it by default, so the container

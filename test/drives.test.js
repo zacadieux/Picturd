@@ -327,3 +327,60 @@ test('a drive mounted read-only refuses uploads', async () => {
   } finally { fs.accessSync = access; }
   await admin.call('DELETE', `/api/drives/${d.id}`);
 });
+
+test('duplicates: exact copies across library and drives, look-alikes, keep suggestion, dismiss, backfill', async () => {
+  // Pictures with real detail, so their look hashes aren't degenerate.
+  const pattern = (file, seed, w = 600, h = 400) => {
+    const px = Buffer.alloc(w * h * 3);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const v = 128 + 120 * Math.sin((x / w) * 6.3 * seed + Math.cos((y / h) * 4.1 * (seed + 1)) * 3);
+      px.set([v, (v * seed) % 255, 255 - v], (y * w + x) * 3);
+    }
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    return sharp(px, { raw: { width: w, height: h, channels: 3 } }).jpeg({ quality: 90 }).toFile(file);
+  };
+  const up = (files) => { const fd = new FormData(); for (const f of files) fd.append('files', new Blob([fs.readFileSync(f)]), path.basename(f)); return sam.call('POST', '/api/photos', fd); };
+  const A = path.join(tmp, 'dup', 'beach.jpg'), B = path.join(tmp, 'dup', 'dog.jpg'), Bs = path.join(tmp, 'dup', 'dog-small.jpg'), C = path.join(tmp, 'dup', 'tree.jpg');
+  await pattern(A, 1); await pattern(B, 2); await pattern(C, 3);
+  await sharp(B).resize(300, 200).jpeg({ quality: 70 }).toFile(Bs);
+  fs.mkdirSync(path.join(ROOT, 'phone-backup'), { recursive: true });
+  fs.copyFileSync(A, path.join(ROOT, 'phone-backup', 'IMG_0001.jpg'));
+  const d = await admin.post('/api/drives', { name: 'Phone backup', path: path.join(ROOT, 'phone-backup'), user_ids: [samId], scan_interval_min: 0 });
+  await waitForScan(admin, d.id);
+  const ur = await up([A, B, Bs, C]);
+  assert.equal(ur.status, 200);
+  assert.deepEqual(ur.body.results.map((x) => !!x.on_drive), [true, false, false, false], 'upload says beach.jpg is already on a drive');
+
+  const r = await sam.get('/api/duplicates');
+  const mine = r.groups.filter((g) => g.photos.some((p) => ['beach.jpg', 'dog.jpg', 'IMG_0001.jpg'].includes(p.original_name)));
+  const exact = mine.find((g) => g.kind === 'exact'), similar = mine.find((g) => g.kind === 'similar');
+  assert.ok(exact, JSON.stringify(r.groups.map((g) => [g.kind, g.photos.map((p) => p.original_name)])));
+  assert.deepEqual(exact.photos.map((p) => p.original_name).sort(), ['IMG_0001.jpg', 'beach.jpg']);
+  const drivePhoto = exact.photos.find((p) => p.source_id === d.id), upload = exact.photos.find((p) => !p.source_id);
+  assert.equal(exact.keep, drivePhoto.id, 'same size and pixels: keep the drive copy');
+  assert.deepEqual(exact.removable, [upload.id]);
+  assert.ok(similar);
+  assert.deepEqual(similar.photos.map((p) => p.original_name), ['dog.jpg', 'dog-small.jpg'], 'bigger one first, as the keeper');
+  assert.equal(r.groups.some((g) => g.photos.some((p) => p.original_name === 'tree.jpg')), false);
+  assert.equal(r.groups.some((g) => g.photos.some((p) => 'qhash' in p || 'phash' in p)), false, 'fingerprints are not sent');
+  // Kim can't see sam's uploads or the drive: no groups.
+  assert.equal((await kim.get('/api/duplicates')).total, 0);
+
+  // Not duplicates: hidden from then on, and can be shown again.
+  await sam.call('POST', '/api/duplicates/dismiss', { key: similar.key });
+  assert.equal((await sam.get('/api/duplicates')).groups.some((g) => g.key === similar.key), false);
+  await sam.call('POST', '/api/duplicates/reset-dismissed');
+  assert.equal((await sam.get('/api/duplicates')).groups.some((g) => g.key === similar.key), true);
+
+  // Items indexed before fingerprints existed get them in the background.
+  const { db } = require('../src/db');
+  db.prepare('UPDATE photos SET qhash = NULL, phash = NULL').run();
+  await require('../src/dupes').runBackfill();
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM photos WHERE qhash IS NULL OR phash IS NULL').get().n, 0);
+  assert.equal((await sam.get('/api/duplicates')).groups.filter((g) => g.kind === 'exact' && g.key === exact.key).length, 1);
+
+  // Moving the extra copy to the trash clears the set.
+  await sam.call('POST', '/api/photos/bulk', { ids: exact.removable, action: 'delete' });
+  assert.equal((await sam.get('/api/duplicates')).groups.some((g) => g.key === exact.key), false);
+  await admin.call('DELETE', `/api/drives/${d.id}`);
+});
