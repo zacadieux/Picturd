@@ -20,10 +20,12 @@ services:
     volumes:
       # Library: originals, thumbnails, previews and the SQLite database (accounts included).
       - ./data:/data
-      # Drives: folders Picturd indexes in place (read-only). Mount each one under /drives,
-      # then add it in Picturd under Manage drives and choose who can see it. For example:
-      # - /mnt/nas/photos:/drives/nas-photos:ro
-      # - /media/usb-backup/Pictures:/drives/usb-backup:ro
+      # Drives: folders Picturd can index in place, read-only. Picturd only sees what's mounted
+      # under /drives. These make the host's disks, NAS shares and USB drives browsable when you
+      # add a drive (account menu > Drives > Add drive).
+      - /mnt:/drives/mnt:ro
+      - /media:/drives/media:ro
+      # - /volume1/photo:/drives/photo:ro   # Synology
       # Optional: a folder of existing photos/videos to bulk-import (read-only).
       #   docker compose exec picturd node src/import.js --user <username> /import
       - "${PICTURD_IMPORT_DIR:-./import}:/import:ro"

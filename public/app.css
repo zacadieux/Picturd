@@ -429,3 +429,27 @@ body.trash-mode .selbar { background: var(--ink); color: var(--bg); }
   .theme-cards { grid-template-columns: 1fr; }
   .kv > div { grid-template-columns: 1fr; gap: 2px; }
 }
+
+/* ---------- Drive folder picker ---------- */
+.picker .crumb { font: 13px ui-monospace, monospace; gap: 2px; padding: 8px 10px; }
+.picker .crumb button { display: inline-flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 6px; }
+.picker .crumb button:hover { background: var(--panel); }
+.picker .crumb button svg { width: 14px; height: 14px; }
+.picker .crumb .up { font-size: 15px; margin-right: 6px; color: var(--ink); background: var(--panel); border: 1px solid var(--line); }
+.picker .crumb .sep { color: var(--muted); padding: 0 1px; }
+.picker .crumb b { padding: 3px 6px; }
+.picker .list button svg { width: 18px; height: 18px; color: var(--accent); flex: none; }
+.picker .list button span { flex: 1; }
+.picker .list button .chev { color: var(--muted); font-size: 16px; }
+.picker .chosen { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-top: 1px solid var(--line); background: var(--accent-soft); }
+.picker .chosen > svg { width: 18px; height: 18px; color: var(--accent); flex: none; margin-top: 2px; }
+.picker .chosen b { display: block; font-size: 14px; }
+.picker .chosen code { font-size: 13px; word-break: break-all; }
+.picker .chosen small { color: var(--muted); font-size: 12.5px; }
+.picker .typed { display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--line); }
+.picker .typed input { flex: 1; min-width: 0; font: 13px ui-monospace, monospace; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+.picker .typed input:focus { outline: none; border-color: var(--accent); }
+.mount-help { padding: 14px; font-size: 14px; }
+.mount-help p { margin: 8px 0; }
+.mount-help pre { background: var(--panel-2); border-radius: 8px; padding: 10px 12px; font-size: 12.5px; overflow-x: auto; margin: 8px 0; }
+.mount-help code { background: var(--panel-2); padding: 1px 5px; border-radius: 5px; font-size: 13px; }

@@ -19,10 +19,14 @@ services:
       - picturd-data:/data
       # To keep the library in a host folder instead (easier to back up), replace the line above with e.g.:
       # - /srv/picturd:/data
-      # Drives: folders Picturd indexes in place (read-only). Mount each one under /drives,
-      # then add it in Picturd under Manage drives and choose who can see it. For example:
-      # - /mnt/nas/photos:/drives/nas-photos:ro
-      # - /media/usb-backup/Pictures:/drives/usb-backup:ro
+      # Drives: folders Picturd can index in place, read-only. Picturd only sees what's mounted
+      # under /drives. These two make the host's disks, NAS shares and USB drives browsable when
+      # you add a drive (account menu > Drives > Add drive). Picturd never writes to them.
+      - /mnt:/drives/mnt:ro
+      - /media:/drives/media:ro
+      # Add more as needed, for example:
+      # - /volume1/photo:/drives/photo:ro          # Synology
+      # - /srv/photos:/drives/photos:ro
       # Optional, read-only folder of existing photos to copy into one person's library:
       # - /path/to/your/photos:/import:ro
 

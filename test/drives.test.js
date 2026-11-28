@@ -67,6 +67,11 @@ test('only admins manage drives; paths must be inside the drives root', async ()
   assert.equal((await admin.call('POST', '/api/drives', { path: path.join(ROOT, 'family', '..', '..') })).status, 400, 'no escaping with ..');
   const folders = await admin.get(`/api/drives/folders?path=${encodeURIComponent(ROOT)}`);
   assert.deepEqual(folders.folders.map((f) => f.name), ['family', 'work']);
+  assert.equal(folders.root, true); assert.equal(folders.parent, null, 'one root: no Up from it');
+  const fam = await admin.get(`/api/drives/folders?path=${encodeURIComponent(path.join(ROOT, 'family'))}`);
+  assert.deepEqual(fam.folders.map((f) => f.name), ['2019', '2020'], 'hidden folders are skipped');
+  assert.equal(fam.media, 1, 'clip.mp4 sits directly in the folder; notes.txt is not media');
+  assert.equal(fam.parent, ROOT);
 });
 
 test('adding a drive scans it in place and only granted users see it', async () => {
