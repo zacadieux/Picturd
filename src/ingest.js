@@ -262,38 +262,58 @@ const DRIVE_UPLOAD_DIR = 'Picturd uploads';
 // Keep only a plain file name: no folders, no leading dots, no control characters.
 const safeName = (name) => path.basename(String(name).replace(/\\/g, '/')).replace(/[\x00-\x1f<>:"|?*]/g, '_').replace(/^\.+/, '').slice(0, 200) || 'file';
 
+// Where an upload goes inside the drive folder. The same file already there (same name and content)
+// is a duplicate: { rel, same: true }. Same name, other content: "name (2).jpg".
+async function pickDriveName(srcPath, source, dir, name) {
+  const size = fs.statSync(srcPath).size;
+  fs.mkdirSync(path.join(source.path, dir), { recursive: true });
+  const ext = path.extname(name), stem = name.slice(0, name.length - ext.length);
+  let hash;
+  for (let i = 1; ; i++) {
+    const candidate = path.join(dir, i === 1 ? name : `${stem} (${i})${ext}`);
+    let st = null; try { st = fs.statSync(path.join(source.path, candidate)); } catch {}
+    if (!st) return { rel: candidate, same: false };
+    if (st.size === size && (hash ??= await sha256File(srcPath)) === await sha256File(path.join(source.path, candidate))) return { rel: candidate, same: true };
+  }
+}
+function moveInto(srcPath, dest, mtime) {
+  try { fs.renameSync(srcPath, dest); } catch { fs.copyFileSync(srcPath, dest); fs.rmSync(srcPath, { force: true }); }
+  if (mtime) try { fs.utimesSync(dest, new Date(mtime), new Date(mtime)); } catch {} // keep the file's own date
+}
+
 /**
  * Save an upload into a drive's folder and index it there, like a scan would.
- * Returns { status: 'added' | 'duplicate' | 'unsupported' | 'error', photo?, error? }
+ * keepUnsupported: a file type Picturd can't show (HEIC, RAW...) is still saved, as a backup, but not indexed.
+ * Returns { status: 'added' | 'duplicate' | 'saved' | 'unsupported' | 'error', photo?, error? }
  */
-async function ingestToDrive(srcPath, originalName, { source, username, mtime } = {}) {
+async function ingestToDrive(srcPath, originalName, { source, username, mtime, keepUnsupported = false } = {}) {
   const name = safeName(originalName);
-  if (!mediaType(name)) { fs.rmSync(srcPath, { force: true }); return { status: 'unsupported', name: originalName }; }
+  if (!mediaType(name)) {
+    if (!keepUnsupported) { fs.rmSync(srcPath, { force: true }); return { status: 'unsupported', name: originalName }; }
+    try {
+      const month = new Date(mtime || Date.now()).toISOString().slice(0, 7);
+      const { rel, same } = await pickDriveName(srcPath, source, path.join(DRIVE_UPLOAD_DIR, safeName(username), month), name);
+      if (same) { fs.rmSync(srcPath, { force: true }); return { status: 'duplicate', name: originalName }; }
+      moveInto(srcPath, path.join(source.path, rel), mtime);
+      return { status: 'saved', name: originalName };
+    } catch (e) {
+      fs.rmSync(srcPath, { force: true });
+      return { status: 'error', name: originalName, error: e.message };
+    }
+  }
   try {
-    const size = fs.statSync(srcPath).size;
     const date = mtime ? new Date(mtime) : new Date();
     const row = await readMedia(srcPath, name, date);
     const dir = path.join(DRIVE_UPLOAD_DIR, safeName(username), row.taken_at.slice(0, 7));
-    fs.mkdirSync(path.join(source.path, dir), { recursive: true });
-    // The same file already there (same name and content): a duplicate. Same name, other content: "name (2).jpg".
-    const ext = path.extname(name), stem = name.slice(0, name.length - ext.length);
-    let rel, hash;
-    for (let i = 1; ; i++) {
-      const candidate = path.join(dir, i === 1 ? name : `${stem} (${i})${ext}`);
-      let st = null; try { st = fs.statSync(path.join(source.path, candidate)); } catch {}
-      if (!st) { rel = candidate; break; }
-      if (st.size === size && (hash ??= await sha256File(srcPath)) === await sha256File(path.join(source.path, candidate))) {
-        fs.rmSync(srcPath, { force: true });
-        const existing = db.prepare('SELECT * FROM photos WHERE source_id = ? AND rel_path = ?').get(source.id, candidate);
-        if (existing) return { status: 'duplicate', photo: existing, name: originalName };
-        rel = candidate; break; // on the drive but not indexed yet: index it below
-      }
+    const { rel, same } = await pickDriveName(srcPath, source, dir, name);
+    if (same) {
+      fs.rmSync(srcPath, { force: true });
+      const existing = db.prepare('SELECT * FROM photos WHERE source_id = ? AND rel_path = ?').get(source.id, rel);
+      if (existing) return { status: 'duplicate', photo: existing, name: originalName };
+      // on the drive but not indexed yet: index it below
     }
     const dest = path.join(source.path, rel);
-    if (fs.existsSync(srcPath)) {
-      try { fs.renameSync(srcPath, dest); } catch { fs.copyFileSync(srcPath, dest); fs.rmSync(srcPath, { force: true }); }
-      if (mtime) try { fs.utimesSync(dest, date, date); } catch {} // keep the file's own date
-    }
+    if (fs.existsSync(srcPath)) moveInto(srcPath, dest, mtime);
     const stat = fs.statSync(dest);
     let id;
     try { id = await indexDriveFile(source.id, source.path, rel, stat); }

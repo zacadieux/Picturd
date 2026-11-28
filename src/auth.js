@@ -2,6 +2,10 @@ const crypto = require('crypto');
 const { db } = require('./db');
 
 const SESSION_DAYS = 30;
+// The phone app signs in once and keeps backing up in the background, so its token lasts a year
+// and is renewed while the app keeps using it.
+const DEVICE_DAYS = 365;
+const DEVICE_PREFIX = 'Picturd app: ';
 const COOKIE = 'picturd_session';
 
 function hashPassword(pw) {
@@ -28,6 +32,15 @@ function createSession(res, req, userId) {
     .run(sha(token), userId, expires.toISOString(), String(req.headers['user-agent'] || '').slice(0, 300) || null);
   res.cookie(COOKIE, token, { httpOnly: true, sameSite: 'lax', secure: req.secure, expires, path: '/' });
 }
+/** A token for the phone app. Sent as "Authorization: Bearer <token>" (or as the session cookie in its web view). */
+function createDeviceToken(userId, deviceName) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  const expires = new Date(Date.now() + DEVICE_DAYS * 864e5);
+  const name = String(deviceName || 'Android').replace(/[\x00-\x1f]/g, '').trim().slice(0, 80) || 'Android';
+  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, user_agent) VALUES (?, ?, ?, ?)')
+    .run(sha(token), userId, expires.toISOString(), DEVICE_PREFIX + name);
+  return { token, expires_at: expires.toISOString() };
+}
 /** Sign a user out everywhere except the session making this request. */
 function destroyOtherSessions(req, userId) {
   const token = readCookie(req);
@@ -50,15 +63,23 @@ function destroySession(req, res) {
   if (token) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha(token));
   res.clearCookie(COOKIE, { path: '/' });
 }
+// The session token: the app's Authorization header, else the browser's cookie.
 function readCookie(req) {
+  const b = /^Bearer\s+([A-Za-z0-9_-]{20,})$/.exec(req.headers.authorization || '');
+  if (b) return b[1];
   const m = new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`).exec(req.headers.cookie || '');
   return m ? decodeURIComponent(m[1]) : null;
 }
 
-const sessionUser = db.prepare(`SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?`);
+const sessionUser = db.prepare(`SELECT u.*, s.expires_at AS session_expires_at, s.user_agent AS session_agent FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?`);
+const renewSession = db.prepare('UPDATE sessions SET expires_at = ? WHERE token_hash = ?');
 function loadUser(req, res, next) {
   const token = readCookie(req);
   req.user = token ? sessionUser.get(sha(token), new Date().toISOString()) || null : null;
+  // App tokens slide: once one is more than a day old, push its expiry a year out again.
+  if (req.user?.session_agent?.startsWith(DEVICE_PREFIX) && Date.parse(req.user.session_expires_at) < Date.now() + (DEVICE_DAYS - 1) * 864e5) {
+    renewSession.run(new Date(Date.now() + DEVICE_DAYS * 864e5).toISOString(), sha(token));
+  }
   next();
 }
 function requireUser(req, res, next) {
@@ -100,4 +121,4 @@ function publicUser(u) {
   return { id: u.id, username: u.username, display_name: u.display_name, is_admin: !!u.is_admin, color: u.color, settings, created_at: u.created_at };
 }
 
-module.exports = { hashPassword, verifyPassword, createSession, destroySession, destroyOtherSessions, pruneSessions, listSessions, destroySessionById, loadUser, requireUser, requireAdmin, sameOrigin, loginLimiter, publicUser };
+module.exports = { hashPassword, verifyPassword, createSession, createDeviceToken, destroySession, destroyOtherSessions, pruneSessions, listSessions, destroySessionById, loadUser, requireUser, requireAdmin, sameOrigin, loginLimiter, publicUser };

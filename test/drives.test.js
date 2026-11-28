@@ -328,6 +328,48 @@ test('a drive mounted read-only refuses uploads', async () => {
   await admin.call('DELETE', `/api/drives/${d.id}`);
 });
 
+test('the phone app signs in with a token and backs up to a drive, keeping files Picturd cannot show', async () => {
+  fs.mkdirSync(path.join(ROOT, 'phone'), { recursive: true });
+  const d = await admin.post('/api/drives', { name: 'Phone', path: path.join(ROOT, 'phone'), user_ids: [samId], scan_interval_min: 0, allow_uploads: true });
+  await waitForScan(admin, d.id);
+  const anon = client();
+  assert.strictEqual((await anon.call('POST', '/api/auth/device', { username: 'sam', password: 'nope' })).status, 401);
+  const r = await anon.call('POST', '/api/auth/device', { username: 'sam', password: 'password123', device: 'Pixel 9' });
+  assert.strictEqual(r.status, 200);
+  assert.ok(r.body.token && r.body.user.username === 'sam');
+  assert.ok(Date.parse(r.body.expires_at) > Date.now() + 300 * 864e5, 'lasts about a year');
+  const bearer = (method, url, body) => fetch(base + url, { method, body, headers: { authorization: `Bearer ${r.body.token}` } });
+  // No cookie, only the header. No Origin either, like the app.
+  const drivesRes = await (await bearer('GET', '/api/me/drives')).json();
+  assert.strictEqual(drivesRes.drives.find((x) => x.id === d.id).uploads, true);
+  // It shows up under signed-in devices.
+  assert.ok((await sam.get('/api/me/sessions')).sessions.some((s) => s.user_agent === 'Picturd app: Pixel 9'));
+
+  const pic = path.join(tmp, 'phone.jpg');
+  await jpeg(pic, '2025:05:05 08:00:00');
+  const send = (name, buf, mtime) => {
+    const fd = new FormData();
+    fd.append('driveId', String(d.id)); fd.append('backup', '1'); fd.append('lastModified', String(mtime));
+    fd.append('files', new Blob([buf]), name);
+    return bearer('POST', '/api/photos', fd).then((x) => x.json());
+  };
+  assert.strictEqual((await send('PXL_1.jpg', fs.readFileSync(pic), Date.UTC(2025, 4, 5))).results[0].status, 'added');
+  assert.ok(fs.existsSync(path.join(ROOT, 'phone', 'Picturd uploads', 'sam', '2025-05', 'PXL_1.jpg')));
+  // HEIC can't be shown yet, but a backup still keeps it on the drive (and only once).
+  const heic = Buffer.from('not really heic');
+  assert.strictEqual((await send('IMG_2.heic', heic, Date.UTC(2025, 5, 6))).results[0].status, 'saved');
+  assert.ok(fs.existsSync(path.join(ROOT, 'phone', 'Picturd uploads', 'sam', '2025-06', 'IMG_2.heic')));
+  assert.strictEqual((await send('IMG_2.heic', heic, Date.UTC(2025, 5, 6))).results[0].status, 'duplicate');
+  // A plain upload from the web still refuses it.
+  const fd = new FormData(); fd.append('driveId', String(d.id)); fd.append('files', new Blob([heic]), 'x.heic');
+  assert.strictEqual((await sam.call('POST', '/api/photos', fd)).body.results[0].status, 'unsupported');
+
+  // Signing out from the app's web view ends the token.
+  assert.strictEqual((await bearer('POST', '/api/auth/logout')).status, 200);
+  assert.strictEqual((await bearer('GET', '/api/me')).status, 401);
+  await admin.call('DELETE', `/api/drives/${d.id}`);
+});
+
 test('duplicates: exact copies across library and drives, look-alikes, keep suggestion, dismiss, backfill', async () => {
   // Pictures with real detail, so their look hashes aren't degenerate.
   const pattern = (file, seed, w = 600, h = 400) => {
