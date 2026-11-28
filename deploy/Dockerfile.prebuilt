@@ -1,0 +1,13 @@
+# Prebuilt Picturd image. Every layer is a COPY, so it builds for any architecture without emulation.
+# The context is assembled by deploy/build-images.sh.
+ARG BASE=node:22-bookworm-slim
+FROM ${BASE}
+COPY ff/ffmpeg ff/ffprobe /usr/local/bin/
+WORKDIR /app
+COPY app/ ./
+ENV NODE_ENV=production DATA_DIR=/data PORT=3000
+VOLUME ["/data"]
+EXPOSE 3000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD node -e "fetch('http://localhost:3000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+LABEL org.opencontainers.image.title="Picturd" org.opencontainers.image.version="0.2.0" org.opencontainers.image.description="Self-hosted photo and video gallery"
+CMD ["node", "src/server.js"]

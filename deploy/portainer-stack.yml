@@ -1,0 +1,24 @@
+# Picturd stack for Portainer (Stacks > Add stack > Web editor).
+# First import the image: Images > Import > picturd-0.2.0-<amd64|arm64>.tar.gz
+services:
+  picturd:
+    image: picturd:0.2.0
+    pull_policy: never          # the image is imported locally, not pulled from a registry
+    container_name: picturd
+    restart: unless-stopped
+    ports:
+      - "${PICTURD_PORT:-3000}:3000"
+    environment:
+      TZ: "${TZ:-UTC}"                         # used for file dates when an item has no capture date
+      MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-4096}"  # largest single upload
+      TRUST_PROXY: "${TRUST_PROXY:-}"          # set to 1 behind a reverse proxy (Nginx Proxy Manager, Traefik, Caddy)
+    volumes:
+      # Everything Picturd stores: accounts, database, originals, thumbnails.
+      - picturd-data:/data
+      # To keep the library in a host folder instead (easier to back up), replace the line above with e.g.:
+      # - /srv/picturd:/data
+      # Optional, read-only folder of existing photos for bulk import:
+      # - /path/to/your/photos:/import:ro
+
+volumes:
+  picturd-data:

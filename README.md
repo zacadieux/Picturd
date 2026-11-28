@@ -22,6 +22,10 @@ A small, self-hosted photo and video gallery for a household or a group of frien
 
 Supported photo formats: JPEG, PNG, WebP, GIF, TIFF, AVIF. HEIC is not supported yet (see Roadmap).
 
+## Deploy with Portainer
+
+See [deploy/PORTAINER.md](deploy/PORTAINER.md). It covers importing a prebuilt amd64 or arm64 image, and pasting `deploy/portainer-stack.yml` in as a stack.
+
 ## Run with Docker Compose
 
 ```bash
