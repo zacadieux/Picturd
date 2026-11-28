@@ -18,7 +18,7 @@ A small, self-hosted photo and video gallery for a household or a group of frien
 - **Thumbnails and previews** are generated as WebP on upload, with orientation applied. Originals are kept untouched.
 - **Albums**: create, rename, delete, pick a cover, add from a selection, or upload straight into an album.
 - **Favorites** and a **Videos** view.
-- **Full-screen viewer** with arrow keys or swipe, an info panel, favorite, download original, add to album, delete, and controls that fade away while you watch.
+- **Full-screen viewer** with arrow keys or swipe, zoom and pan (double-click, scroll wheel, pinch, or Z; zooming in loads the full-resolution original), a slideshow (S), an info panel, favorite, download original, add to album, delete, and controls that fade away while you watch.
 - **Search** by date, filename, camera or type: `2023`, `june 2024`, `2024-06-15`, `IMG_42`, `videos`. There is also a from/to date range filter.
 - **Multi-select**: click the circle on an item, Shift-click for a range, or select a whole day at once.
 - **Keyboard shortcuts**: `/` search, `u` upload, `← →` navigate, `Space` play or pause, `i` info, `f` favorite, `?` show all.
@@ -59,6 +59,7 @@ To back up, copy the `data` folder (stop the container first, or use `sqlite3 pi
 | --- | --- | --- |
 | `PICTURD_PORT` | `3000` | Port on the host |
 | `MAX_UPLOAD_MB` | `4096` | Largest single file accepted |
+| `SCAN_CONCURRENCY` | `3` | Files a drive scan indexes at once (1 to 8). Lower it on a slow NAS or a small CPU |
 | `TRASH_DAYS` | `30` | Days deleted items stay in the trash before they're removed for good |
 | `TZ` | `UTC` | Timezone used for file dates when an item has no capture date |
 | `PICTURD_DRIVES_ROOT` | `/drives` | Drives must be mounted inside this folder (comma-separate several roots) |

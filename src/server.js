@@ -234,6 +234,12 @@ app.post('/api/drives/:id/scan', auth.requireAdmin, (req, res) => {
   drives.requestScan(src.id);
   res.json(driveInfo(src));
 });
+app.post('/api/drives/:id/scan/stop', auth.requireAdmin, (req, res) => {
+  const src = db.prepare('SELECT * FROM sources WHERE id = ?').get(+req.params.id);
+  if (!src) return res.status(404).json({ error: 'Not found' });
+  drives.cancelScan(src.id);
+  res.json(driveInfo(db.prepare('SELECT * FROM sources WHERE id = ?').get(src.id)));
+});
 app.delete('/api/drives/:id', auth.requireAdmin, (req, res) => {
   const id = +req.params.id;
   if (drives.scanStatus(id)) return res.status(409).json({ error: 'Wait for the current scan to finish' });

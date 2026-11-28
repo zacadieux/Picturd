@@ -453,3 +453,19 @@ body.trash-mode .selbar { background: var(--ink); color: var(--bg); }
 .mount-help p { margin: 8px 0; }
 .mount-help pre { background: var(--panel-2); border-radius: 8px; padding: 10px 12px; font-size: 12.5px; overflow-x: auto; margin: 8px 0; }
 .mount-help code { background: var(--panel-2); padding: 1px 5px; border-radius: 5px; font-size: 13px; }
+
+/* ---------- Viewer zoom and slideshow ---------- */
+#viewerImg { transition: transform .18s ease-out; transform-origin: center center; will-change: transform; }
+.viewer.zoomed #viewerImg { cursor: grab; transition: none; }
+.viewer.zoomed #viewerImg:active { cursor: grabbing; }
+.viewer.zoomed .nav { display: none; }
+#vZoom.on, #vPlay.on { background: rgba(255,255,255,.18); }
+#vPlay.on svg path { d: path("M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"); }
+.viewer.playing .viewer-top { opacity: 0; }
+.viewer.playing:hover .viewer-top { opacity: 1; }
+@media (pointer: coarse) {
+  .tile { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+}
+.cards > * { min-width: 0; }
+.drive-actions { flex: none; }
+.drive-actions .btn svg { width: 16px; height: 16px; }
