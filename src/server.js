@@ -296,7 +296,21 @@ const PHOTO_SELECT = `SELECT p.*, s.name AS source_name,
   FROM photos p LEFT JOIN sources s ON s.id = p.source_id`;
 // Same, minus anything in the trash: what timelines, albums and favorites work with.
 const LIVE = `(${VISIBLE} AND p.deleted_at IS NULL)`;
-const visiblePhoto = (req, id) => db.prepare(`${PHOTO_SELECT} WHERE p.id = ? AND ${VISIBLE}`).get(req.user.id, +id, req.user.id, req.user.id);
+// Items can also be seen through an album: one you own or that's shared with you, as long as
+// whoever added the item to it can still see it (2 params: the user id twice).
+const VISIBLE_TO = (alias, who) => `${alias}.deleted_at IS NULL AND (${alias}.user_id = ${who} OR ${alias}.source_id IN (SELECT sa.source_id FROM source_access sa
+  JOIN sources s2 ON s2.id = sa.source_id WHERE sa.user_id = ${who} AND s2.enabled = 1))`;
+const ALBUM_VISIBLE = `EXISTS (SELECT 1 FROM album_photos apv JOIN albums av ON av.id = apv.album_id WHERE apv.photo_id = p.id
+  AND (av.user_id = ? OR av.id IN (SELECT album_id FROM album_shares WHERE user_id = ?)) AND ${VISIBLE_TO('p', 'COALESCE(apv.added_by, av.user_id)')})`;
+const visiblePhoto = (req, id) => db.prepare(`${PHOTO_SELECT} WHERE p.id = ? AND (${VISIBLE} OR ${ALBUM_VISIBLE})`).get(req.user.id, +id, req.user.id, req.user.id, req.user.id, req.user.id);
+// Your role in an album: 'owner', 'contributor' (can add) or 'viewer'; null if you can't see it.
+function albumRole(req, id) {
+  const a = db.prepare('SELECT * FROM albums WHERE id = ?').get(+id);
+  if (!a) return null;
+  if (a.user_id === req.user.id) return { album: a, role: 'owner' };
+  const sh = db.prepare('SELECT can_add FROM album_shares WHERE album_id = ? AND user_id = ?').get(a.id, req.user.id);
+  return sh ? { album: a, role: sh.can_add ? 'contributor' : 'viewer' } : null;
+}
 const ownedPhoto = (req, id) => db.prepare('SELECT * FROM photos WHERE id = ? AND user_id = ?').get(+id, req.user.id);
 const ownAlbum = (req, id) => db.prepare('SELECT * FROM albums WHERE id = ? AND user_id = ?').get(+id, req.user.id);
 const visibleIds = (req, ids) => {
@@ -349,10 +363,10 @@ app.post('/api/photos', upload.array('files', 500), async (req, res) => {
     results.push({ status: r.status, name: r.name, error: r.error, photo: publicPhoto(r.photo), ...(onDrive && { on_drive: true }) });
   }
   if (source && results.some((r) => r.status === 'added')) drives.syncAutoAlbums(source.id);
-  const album = req.body?.albumId && ownAlbum(req, req.body.albumId);
-  if (album) {
-    const add = db.prepare('INSERT OR IGNORE INTO album_photos (album_id, photo_id) VALUES (?, ?)');
-    for (const r of results) if (r.photo) add.run(album.id, r.photo.id);
+  const ar = req.body?.albumId && albumRole(req, req.body.albumId);
+  if (ar && ar.role !== 'viewer') {
+    const add = db.prepare('INSERT OR IGNORE INTO album_photos (album_id, photo_id, added_by) VALUES (?, ?, ?)');
+    for (const r of results) if (r.photo) add.run(ar.album.id, r.photo.id, ar.role === 'owner' ? null : req.user.id);
   }
   res.json({ results });
 });
@@ -360,14 +374,15 @@ app.post('/api/photos', upload.array('files', 500), async (req, res) => {
 app.get('/api/photos', (req, res) => {
   const uid = req.user.id;
   const { where, params } = parseQuery(req.query.q);
-  if (req.query.trash === '1') { where.unshift('p.user_id = ? AND p.deleted_at IS NOT NULL'); params.unshift(uid); }
-  else { where.unshift(LIVE); params.unshift(uid, uid); }
   let join = '';
   const joinParams = [];
   if (req.query.album) {
-    if (!ownAlbum(req, req.query.album)) return res.json({ photos: [], next: null });
-    join = 'JOIN album_photos ap ON ap.photo_id = p.id AND ap.album_id = ?'; joinParams.push(+req.query.album);
-  }
+    // An album shows what each item's adder can see, the same for every member.
+    if (!albumRole(req, req.query.album)) return res.json({ photos: [], next: null });
+    join = 'JOIN album_photos ap ON ap.photo_id = p.id AND ap.album_id = ? JOIN albums a ON a.id = ap.album_id'; joinParams.push(+req.query.album);
+    where.unshift(VISIBLE_TO('p', 'COALESCE(ap.added_by, a.user_id)'));
+  } else if (req.query.trash === '1') { where.unshift('p.user_id = ? AND p.deleted_at IS NOT NULL'); params.unshift(uid); }
+  else { where.unshift(LIVE); params.unshift(uid, uid); }
   if (req.query.favorite === '1') { where.push('EXISTS(SELECT 1 FROM favorites f WHERE f.photo_id = p.id AND f.user_id = ?)'); params.push(uid); }
   if (req.query.type === 'video' || req.query.type === 'image') { where.push('media_type = ?'); params.push(req.query.type); }
   if (req.query.source === 'uploads') { where.push('p.user_id = ?'); params.push(uid); }
@@ -379,7 +394,7 @@ app.get('/api/photos', (req, res) => {
     where.push('(taken_at < ? OR (taken_at = ? AND p.id < ?))'); params.push(t, t, +id || 0);
   }
   const limit = Math.min(+req.query.limit || 200, 2000);
-  const sql = `${PHOTO_SELECT} ${join} WHERE ${where.join(' AND ')} ORDER BY taken_at DESC, p.id DESC LIMIT ?`;
+  const sql = `${PHOTO_SELECT.replace('SELECT p.*,', `SELECT p.*,${req.query.album ? ' ap.added_by AS album_added_by,' : ''}`)} ${join} WHERE ${where.join(' AND ')} ORDER BY taken_at DESC, p.id DESC LIMIT ?`;
   const rows = db.prepare(sql).all(uid, ...joinParams, ...params, limit + 1);
   const more = rows.length > limit;
   const photos = rows.slice(0, limit);
@@ -404,9 +419,10 @@ app.get('/api/photos/:id', (req, res) => {
 app.patch('/api/photos/:id', (req, res) => {
   const p = visiblePhoto(req, req.params.id);
   if (!p) return res.status(404).json({ error: 'Not found' });
-  if (typeof req.body.favorite === 'boolean') setFavorite(req.user.id, [p.id], req.body.favorite);
+  if (typeof req.body.favorite === 'boolean' && visibleIds(req, [p.id]).length) setFavorite(req.user.id, [p.id], req.body.favorite);
   if (typeof req.body.taken_at === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(req.body.taken_at)) {
     if (p.source_id) return res.status(403).json({ error: 'Items on a drive are read-only' });
+    if (p.user_id !== req.user.id) return res.status(403).json({ error: "Only the person who uploaded this can change its date" });
     db.prepare("UPDATE photos SET taken_at = ?, taken_at_source = 'manual' WHERE id = ?").run(req.body.taken_at.slice(0, 19).padEnd(19, ':00'), p.id);
   }
   res.json(publicPhoto(visiblePhoto(req, p.id)));
@@ -442,7 +458,10 @@ app.post('/api/photos/bulk', (req, res) => {
 // Moves an upload to the trash. If it's already in the trash, deletes it forever.
 app.delete('/api/photos/:id', (req, res) => {
   const p = ownedPhoto(req, req.params.id);
-  if (!p) return res.status(visiblePhoto(req, req.params.id) ? 403 : 404).json({ error: visiblePhoto(req, req.params.id) ? 'Items on a drive are read-only' : 'Not found' });
+  if (!p) {
+    const v = visiblePhoto(req, req.params.id);
+    return res.status(v ? 403 : 404).json({ error: !v ? 'Not found' : v.source_id ? 'Items on a drive are read-only' : 'Only the person who uploaded this can delete it' });
+  }
   if (p.deleted_at) { purgeIds([p.id]); return res.json({ ok: true, purged: true }); }
   trashIds([p.id]);
   res.json({ ok: true, trashed: true, trash_days: TRASH_DAYS });
@@ -525,17 +544,17 @@ app.post('/api/photos/zip', express.urlencoded({ extended: false, limit: '2mb' }
   const ids = [...new Set(String(req.body.ids || '').split(',').concat(Array.isArray(req.body.ids) ? req.body.ids : []).map(Number).filter(Boolean))];
   if (!ids.length) return res.status(400).json({ error: 'No items chosen' });
   if (ids.length > MAX_ZIP_ITEMS) return res.status(400).json({ error: `At most ${MAX_ZIP_ITEMS.toLocaleString('en-US')} items per download` });
-  const st = db.prepare(`SELECT p.* FROM photos p WHERE p.id = ? AND ${LIVE}`);
-  const rows = ids.map((id) => st.get(id, req.user.id, req.user.id)).filter(Boolean)
+  const st = db.prepare(`SELECT p.* FROM photos p WHERE p.id = ? AND (${LIVE} OR ${ALBUM_VISIBLE})`);
+  const rows = ids.map((id) => st.get(id, req.user.id, req.user.id, req.user.id, req.user.id)).filter(Boolean)
     .sort((a, b) => (a.taken_at < b.taken_at ? -1 : a.taken_at > b.taken_at ? 1 : a.id - b.id));
   if (!rows.length) return res.status(404).json({ error: 'Not found' });
   await sendZip(res, rows, zipName(`Picturd ${rows.length} ${rows.length === 1 ? 'item' : 'items'}`));
 });
 app.get('/api/albums/:id/zip', async (req, res) => {
-  const a = ownAlbum(req, req.params.id);
+  const a = albumRole(req, req.params.id)?.album;
   if (!a) return res.status(404).json({ error: 'Not found' });
-  const rows = db.prepare(`SELECT p.* FROM photos p JOIN album_photos ap ON ap.photo_id = p.id AND ap.album_id = ? WHERE ${LIVE} ORDER BY p.taken_at, p.id LIMIT ${MAX_ZIP_ITEMS}`)
-    .all(a.id, req.user.id, req.user.id);
+  const rows = db.prepare(`SELECT p.* FROM photos p JOIN album_photos ap ON ap.photo_id = p.id AND ap.album_id = ? JOIN albums a ON a.id = ap.album_id
+    WHERE ${VISIBLE_TO('p', 'COALESCE(ap.added_by, a.user_id)')} ORDER BY p.taken_at, p.id LIMIT ${MAX_ZIP_ITEMS}`).all(a.id);
   if (!rows.length) return res.status(404).json({ error: 'This album is empty' });
   await sendZip(res, rows, zipName(a.name));
 });
@@ -564,19 +583,70 @@ app.get('/media/original/:id', sendMedia('original'));
 // ---------- Albums ----------
 // Counts, dates and covers only include items the owner can still see: if they lose access to a
 // drive, its items drop out of their albums (and come back if access is restored).
-const VISIBLE_TO_OWNER = (alias) => `${alias}.deleted_at IS NULL AND (${alias}.user_id = a.user_id OR ${alias}.source_id IN (SELECT sa.source_id FROM source_access sa
-  JOIN sources s2 ON s2.id = sa.source_id WHERE sa.user_id = a.user_id AND s2.enabled = 1))`;
+// Items added by a member count while that member can still see them.
+const ADDER = (ap) => `COALESCE(${ap}.added_by, a.user_id)`;
 const albumSelect = `
   SELECT a.*, COUNT(p.id) AS count,
-    COALESCE((SELECT p3.id FROM photos p3 WHERE p3.id = a.cover_photo_id AND ${VISIBLE_TO_OWNER('p3')}),
+    COALESCE((SELECT p3.id FROM photos p3 JOIN album_photos ap3 ON ap3.photo_id = p3.id AND ap3.album_id = a.id
+        WHERE p3.id = a.cover_photo_id AND ${VISIBLE_TO('p3', ADDER('ap3'))}),
       (SELECT ap2.photo_id FROM album_photos ap2 JOIN photos p2 ON p2.id = ap2.photo_id
-      WHERE ap2.album_id = a.id AND ${VISIBLE_TO_OWNER('p2')} ORDER BY p2.taken_at DESC LIMIT 1)) AS cover_id,
-    MIN(p.taken_at) AS first_taken, MAX(p.taken_at) AS last_taken
-  FROM albums a LEFT JOIN album_photos ap ON ap.album_id = a.id LEFT JOIN photos p ON p.id = ap.photo_id AND ${VISIBLE_TO_OWNER('p')}`;
-const getAlbum = (req, id) => db.prepare(`${albumSelect} WHERE a.id = ? AND a.user_id = ? GROUP BY a.id`).get(+id, req.user.id);
+      WHERE ap2.album_id = a.id AND ${VISIBLE_TO('p2', ADDER('ap2'))} ORDER BY p2.taken_at DESC LIMIT 1)) AS cover_id,
+    MIN(p.taken_at) AS first_taken, MAX(p.taken_at) AS last_taken,
+    (SELECT COUNT(*) FROM album_shares sc WHERE sc.album_id = a.id) AS share_count,
+    (SELECT u.display_name FROM users u WHERE u.id = a.user_id) AS owner_name
+  FROM albums a LEFT JOIN album_photos ap ON ap.album_id = a.id LEFT JOIN photos p ON p.id = ap.photo_id AND ${VISIBLE_TO('p', ADDER('ap'))}`;
+// role: owner / contributor / viewer, for the album list and page.
+const ROLE = `CASE WHEN a.user_id = @me THEN 'owner' WHEN (SELECT can_add FROM album_shares WHERE album_id = a.id AND user_id = @me) = 1 THEN 'contributor' ELSE 'viewer' END`;
+const MEMBER = `(a.user_id = @me OR a.id IN (SELECT album_id FROM album_shares WHERE user_id = @me))`;
+const withRole = (sql) => sql.replace('SELECT a.*,', `SELECT a.*, ${ROLE} AS role,`);
+const getAlbum = (req, id) => db.prepare(`${withRole(albumSelect)} WHERE a.id = @id AND ${MEMBER} GROUP BY a.id`).get({ id: +id, me: req.user.id });
 
 app.get('/api/albums', (req, res) => {
-  res.json({ albums: db.prepare(`${albumSelect} WHERE a.user_id = ? GROUP BY a.id ORDER BY a.created_at DESC`).all(req.user.id) });
+  // Yours first (newest first), then albums others shared with you.
+  res.json({ albums: db.prepare(`${withRole(albumSelect)} WHERE ${MEMBER} GROUP BY a.id ORDER BY a.user_id = @me DESC, a.created_at DESC`).all({ me: req.user.id }) });
+});
+// People you can share with (everyone else on this server).
+app.get('/api/people', (req, res) => {
+  res.json({ people: db.prepare('SELECT id, username, display_name, color FROM users WHERE id != ? ORDER BY display_name COLLATE NOCASE').all(req.user.id) });
+});
+app.get('/api/albums/:id/shares', (req, res) => {
+  const r = albumRole(req, req.params.id);
+  if (!r) return res.status(404).json({ error: 'Not found' });
+  const owner = db.prepare('SELECT id, username, display_name, color FROM users WHERE id = ?').get(r.album.user_id);
+  const members = db.prepare(`SELECT u.id, u.username, u.display_name, u.color, sh.can_add FROM album_shares sh JOIN users u ON u.id = sh.user_id
+    WHERE sh.album_id = ? ORDER BY u.display_name COLLATE NOCASE`).all(r.album.id).map((m) => ({ ...m, can_add: !!m.can_add }));
+  res.json({ owner, members, role: r.role });
+});
+// Replace who the album is shared with: { shares: [{ user_id, can_add }] }. Owner only.
+app.put('/api/albums/:id/shares', (req, res) => {
+  const a = ownAlbum(req, req.params.id);
+  if (!a) return res.status(404).json({ error: 'Not found' });
+  const valid = db.prepare('SELECT 1 FROM users WHERE id = ?');
+  const list = (Array.isArray(req.body.shares) ? req.body.shares : []).filter((s) => +s.user_id !== a.user_id && valid.get(+s.user_id));
+  db.transaction(() => {
+    const keep = new Set(list.map((s) => +s.user_id));
+    for (const { user_id } of db.prepare('SELECT user_id FROM album_shares WHERE album_id = ?').all(a.id)) {
+      if (!keep.has(user_id)) {
+        db.prepare('DELETE FROM album_shares WHERE album_id = ? AND user_id = ?').run(a.id, user_id);
+        // Someone removed from the album takes the items they added with them.
+        db.prepare('DELETE FROM album_photos WHERE album_id = ? AND added_by = ?').run(a.id, user_id);
+      }
+    }
+    const up = db.prepare(`INSERT INTO album_shares (album_id, user_id, can_add) VALUES (?, ?, ?)
+      ON CONFLICT(album_id, user_id) DO UPDATE SET can_add = excluded.can_add`);
+    for (const s of list) up.run(a.id, +s.user_id, s.can_add ? 1 : 0);
+  })();
+  res.json(getAlbum(req, a.id));
+});
+// A member leaves a shared album; the items they added leave with them.
+app.post('/api/albums/:id/leave', (req, res) => {
+  const r = albumRole(req, req.params.id);
+  if (!r || r.role === 'owner') return res.status(400).json({ error: r ? "You own this album. Delete it instead." : 'Not found' });
+  db.transaction(() => {
+    db.prepare('DELETE FROM album_shares WHERE album_id = ? AND user_id = ?').run(r.album.id, req.user.id);
+    db.prepare('DELETE FROM album_photos WHERE album_id = ? AND added_by = ?').run(r.album.id, req.user.id);
+  })();
+  res.json({ ok: true });
 });
 app.get('/api/albums/:id', (req, res) => {
   const a = getAlbum(req, req.params.id);
@@ -608,19 +678,23 @@ app.delete('/api/albums/:id', (req, res) => {
   res.json({ ok: true });
 });
 app.post('/api/albums/:id/photos', (req, res) => {
-  const a = ownAlbum(req, req.params.id);
-  if (!a) return res.status(404).json({ error: 'Not found' });
-  const add = db.prepare('INSERT OR IGNORE INTO album_photos (album_id, photo_id) VALUES (?, ?)');
+  const r = albumRole(req, req.params.id);
+  if (!r) return res.status(404).json({ error: 'Not found' });
+  if (r.role === 'viewer') return res.status(403).json({ error: 'You can view this album but not add to it' });
+  const add = db.prepare('INSERT OR IGNORE INTO album_photos (album_id, photo_id, added_by) VALUES (?, ?, ?)');
   const ids = visibleIds(req, req.body.photoIds);
-  db.transaction(() => ids.forEach((id) => add.run(a.id, id)))();
-  res.json({ ok: true });
+  db.transaction(() => ids.forEach((id) => add.run(r.album.id, id, r.role === 'owner' ? null : req.user.id)))();
+  res.json({ ok: true, count: ids.length });
 });
+// The owner can remove anything; a member only what they added.
 app.post('/api/albums/:id/photos/remove', (req, res) => {
-  const a = ownAlbum(req, req.params.id);
-  if (!a) return res.status(404).json({ error: 'Not found' });
-  const del = db.prepare('DELETE FROM album_photos WHERE album_id = ? AND photo_id = ?');
-  db.transaction(() => (req.body.photoIds || []).map(Number).forEach((id) => del.run(a.id, id)))();
-  res.json({ ok: true });
+  const r = albumRole(req, req.params.id);
+  if (!r) return res.status(404).json({ error: 'Not found' });
+  const del = db.prepare(r.role === 'owner' ? 'DELETE FROM album_photos WHERE album_id = ? AND photo_id = ?'
+    : 'DELETE FROM album_photos WHERE album_id = ? AND photo_id = ? AND added_by = ?');
+  let count = 0;
+  db.transaction(() => (req.body.photoIds || []).map(Number).forEach((id) => { count += del.run(r.album.id, id, ...(r.role === 'owner' ? [] : [req.user.id])).changes; }))();
+  res.json({ ok: true, count });
 });
 
 // ---------- Frontend ----------

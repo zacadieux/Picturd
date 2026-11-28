@@ -268,6 +268,68 @@ test('download several items as a zip, and a whole album', async () => {
   assert.equal((await sam.req('GET', `/api/albums/${album.id}/zip`)).status, 404);
 });
 
+test('shared albums: view only, then add; members leave; unsharing removes their items', async () => {
+  const samId = (await zac.get('/api/people')).people.find((u) => u.username === 'sam').id;
+  const a1 = await makeJpeg('share-1.jpg', { date: '2022:07:01 10:00:00', color: '#a63' });
+  const a2 = await makeJpeg('share-2.jpg', { date: '2022:07:02 10:00:00', color: '#36a' });
+  const ids = (await zac.upload([a1, a2])).results.map((r) => r.photo.id);
+  const album = await zac.post('/api/albums', { name: 'Summer house', photoIds: ids });
+  assert.equal(album.role, 'owner');
+  // Not shared yet: sam can't see the album or its photos.
+  assert.equal((await sam.json('GET', `/api/albums/${album.id}`)).status, 404);
+  assert.equal((await sam.req('GET', `/media/thumb/${ids[0]}`)).status, 404);
+
+  let r = await zac.json('PUT', `/api/albums/${album.id}/shares`, { shares: [{ user_id: samId, can_add: false }] });
+  assert.equal(r.body.share_count, 1);
+  const listed = (await sam.get('/api/albums')).albums.find((a) => a.id === album.id);
+  assert.equal(listed.role, 'viewer'); assert.equal(listed.owner_name, 'Zac'); assert.equal(listed.count, 2);
+  assert.equal((await sam.get(`/api/photos?album=${album.id}`)).photos.length, 2);
+  assert.equal((await sam.req('GET', `/media/thumb/${ids[0]}`)).status, 200);
+  assert.equal((await sam.req('GET', `/media/original/${ids[0]}`)).status, 200);
+  assert.equal((await sam.get(`/api/photos/${ids[0]}`)).id, ids[0]);
+  // Shared photos don't spill into sam's own timeline, and stay read-only for sam.
+  assert.equal((await sam.get('/api/photos')).photos.some((p) => ids.includes(p.id)), false);
+  assert.equal((await sam.json('PATCH', `/api/photos/${ids[0]}`, { taken_at: '2000-01-01T00:00' })).status, 403);
+  assert.equal((await sam.json('POST', `/api/albums/${album.id}/photos`, { photoIds: ids })).status, 403);
+  assert.equal((await sam.post(`/api/albums/${album.id}/photos/remove`, { photoIds: ids })).count, 0);
+  assert.equal((await sam.json('PATCH', `/api/albums/${album.id}`, { name: 'Mine now' })).status, 404);
+  assert.equal((await sam.json('PUT', `/api/albums/${album.id}/shares`, { shares: [] })).status, 404);
+  assert.equal((await sam.req('GET', `/api/albums/${album.id}/zip`)).status, 200);
+
+  // Can add: sam uploads straight into the album; zac sees sam's photo.
+  await zac.json('PUT', `/api/albums/${album.id}/shares`, { shares: [{ user_id: samId, can_add: true }] });
+  assert.equal((await sam.get(`/api/albums/${album.id}`)).role, 'contributor');
+  const s1 = await makeJpeg('share-sam.jpg', { date: '2022:07:03 10:00:00', color: '#6a3' });
+  const samPhoto = (await sam.upload([s1], { albumId: album.id })).results[0].photo.id;
+  const zacView = (await zac.get(`/api/photos?album=${album.id}`)).photos;
+  assert.equal(zacView.length, 3);
+  assert.equal(zacView.find((p) => p.id === samPhoto).album_added_by, samId);
+  assert.equal((await zac.req('GET', `/media/thumb/${samPhoto}`)).status, 200);
+  // A member removes only what they added.
+  assert.equal((await sam.post(`/api/albums/${album.id}/photos/remove`, { photoIds: [ids[0], samPhoto] })).count, 1);
+  assert.equal((await sam.post(`/api/albums/${album.id}/photos`, { photoIds: [samPhoto] })).count, 1);
+  // Sam trashing their photo hides it from the album for everyone.
+  await sam.json('DELETE', `/api/photos/${samPhoto}`);
+  assert.equal((await zac.get(`/api/albums/${album.id}`)).count, 2);
+  await sam.post('/api/photos/bulk', { ids: [samPhoto], action: 'restore' });
+  assert.equal((await zac.get(`/api/albums/${album.id}`)).count, 3);
+
+  // Leaving takes sam's items along; the owner can't "leave".
+  assert.equal((await zac.json('POST', `/api/albums/${album.id}/leave`)).status, 400);
+  await sam.post(`/api/albums/${album.id}/leave`);
+  assert.equal((await sam.json('GET', `/api/albums/${album.id}`)).status, 404);
+  assert.equal((await zac.get(`/api/albums/${album.id}`)).count, 2);
+  // Unsharing also removes what the member added.
+  await zac.json('PUT', `/api/albums/${album.id}/shares`, { shares: [{ user_id: samId, can_add: true }] });
+  await sam.post(`/api/albums/${album.id}/photos`, { photoIds: [samPhoto] });
+  assert.equal((await zac.get(`/api/albums/${album.id}`)).count, 3);
+  await zac.json('PUT', `/api/albums/${album.id}/shares`, { shares: [] });
+  assert.equal((await zac.get(`/api/albums/${album.id}`)).count, 2);
+  assert.equal((await sam.req('GET', `/media/thumb/${ids[0]}`)).status, 404);
+  const shares = await zac.get(`/api/albums/${album.id}/shares`);
+  assert.equal(shares.members.length, 0); assert.equal(shares.owner.username, 'zac');
+});
+
 test('sessions: list devices, sign out one or all others', async () => {
   const phone = client();
   await phone.json('POST', '/api/auth/login', { username: 'zac', password: 'password123' });

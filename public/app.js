@@ -466,8 +466,8 @@ $('#selFav').onclick = async () => {
 $('#selAlbum').onclick = () => pickAlbum([...state.selected], clearSelection);
 $('#selRemove').onclick = async () => {
   const ids = [...state.selected];
-  await api(`/api/albums/${state.album.id}/photos/remove`, { method: 'POST', body: { photoIds: ids } });
-  toast(`Removed ${ids.length} from ${state.album.name}`);
+  const r = await api(`/api/albums/${state.album.id}/photos/remove`, { method: 'POST', body: { photoIds: ids } });
+  toast(r.count < ids.length ? `Took ${r.count} out of ${state.album.name}. You can only take out what you added.` : `Took ${r.count} out of ${state.album.name}`);
   route();
 };
 // Download originals: one item directly, several as a zip. A real form post lets the
@@ -611,13 +611,16 @@ async function renderAlbums() {
   const token = (state.route = Symbol()); state.photos = [];
   const { albums } = await api('/api/albums');
   if (token !== state.route) return;
-  view.innerHTML = `<div class="page-head"><h1>Albums</h1><div class="sub">${plural(albums.length, 'album')}</div></div>
+  const mine = albums.filter((a) => a.role === 'owner'), shared = albums.filter((a) => a.role !== 'owner');
+  const cardHtml = (a) => `<a class="album-card" href="#/album/${a.id}">
+        <div class="cover">${a.cover_id ? `<img loading="lazy" src="/media/thumb/${a.cover_id}" alt="">` : ICON.folder}${a.role === 'owner' && a.share_count ? `<span class="shared-tag" title="Shared with ${plural(a.share_count, 'person', 'people')}">${ICON.users}${a.share_count}</span>` : ''}</div>
+        <div class="name">${esc(a.name)}</div><div class="meta">${a.role !== 'owner' ? `${esc(a.owner_name || 'Someone')} · ` : ''}${plural(a.count, 'item')}${a.first_taken ? ' · ' + rangeLabel(a.first_taken, a.last_taken) : ''}</div></a>`;
+  view.innerHTML = `<div class="page-head"><h1>Albums</h1><div class="sub">${plural(mine.length, 'album')}${shared.length ? ` · ${shared.length} shared with you` : ''}</div></div>
     <div class="albums">
       <a class="album-card new" href="#" id="newAlbum"><div class="cover">${ICON.plus}</div><div class="name">New album</div><div class="meta">Collect photos and videos together</div></a>
-      ${albums.map((a) => `<a class="album-card" href="#/album/${a.id}">
-        <div class="cover">${a.cover_id ? `<img loading="lazy" src="/media/thumb/${a.cover_id}" alt="">` : ICON.folder}</div>
-        <div class="name">${esc(a.name)}</div><div class="meta">${plural(a.count, 'item')}${a.first_taken ? ' · ' + rangeLabel(a.first_taken, a.last_taken) : ''}</div></a>`).join('')}
-    </div>`;
+      ${mine.map(cardHtml).join('')}
+    </div>
+    ${shared.length ? `<h2 class="section-title">Shared with you</h2><div class="albums">${shared.map(cardHtml).join('')}</div>` : ''}`;
   $('#newAlbum').onclick = async (e) => {
     e.preventDefault();
     const name = await promptModal('New album', 'Album name'); if (!name) return;
@@ -630,30 +633,67 @@ async function renderAlbum(id) {
   let album;
   try { album = await api(`/api/albums/${id}`); } catch { view.innerHTML = '<div class="empty"><h2>Album not found</h2></div>'; return; }
   state.album = album;
-  $('#selRemove').hidden = false;
-  const head = `<h1 id="albumTitle" title="Click to rename" style="cursor:text">${esc(album.name)}</h1>
-    <div class="sub">${plural(album.count, 'item')}${album.first_taken ? ' · ' + rangeLabel(album.first_taken, album.last_taken) : ''}</div>
-    <div class="actions"><button class="btn" id="albumAdd">${ICON.plus}Upload to album</button>${album.count ? `<a class="btn ghost" id="albumZip" href="/api/albums/${album.id}/zip" download>Download</a>` : ''}<button class="btn ghost" id="albumDel">Delete album</button></div>`;
-  await renderMediaView({ album: id }, { head, sub: ' ', emptyTitle: 'This album is empty', emptyText: 'Select items in your timeline and choose "Add to album", or drop files here to upload straight into this album.' });
+  const owner = album.role === 'owner', canAdd = album.role !== 'viewer';
+  $('#selRemove').hidden = !canAdd;
+  const who = owner ? (album.share_count ? ` · <button class="link" id="albumMembers">Shared with ${plural(album.share_count, 'person', 'people')}</button>` : '')
+    : ` · Shared by ${esc(album.owner_name || 'someone')} · ${canAdd ? 'you can add photos' : 'view only'}`;
+  const head = `<h1 id="albumTitle" ${owner ? 'title="Click to rename" style="cursor:text"' : ''}>${esc(album.name)}</h1>
+    <div class="sub">${plural(album.count, 'item')}${album.first_taken ? ' · ' + rangeLabel(album.first_taken, album.last_taken) : ''}${who}</div>
+    <div class="actions">${canAdd ? `<button class="btn" id="albumAdd">${ICON.plus}Upload to album</button>` : ''}${owner ? `<button class="btn ghost" id="albumShare">${ICON.users}Share</button>` : ''}${album.count ? `<a class="btn ghost" id="albumZip" href="/api/albums/${album.id}/zip" download>Download</a>` : ''}${owner ? '<button class="btn ghost" id="albumDel">Delete album</button>' : '<button class="btn ghost" id="albumLeave">Leave album</button>'}</div>`;
+  await renderMediaView({ album: id }, { head, sub: ' ', emptyTitle: 'This album is empty', emptyText: canAdd ? 'Select items in your timeline and choose "Add to album", or drop files here to upload straight into this album.' : 'Nothing has been added yet.' });
   $('#subline')?.remove();
-  $('#albumTitle').onclick = async () => {
+  if (owner) $('#albumTitle').onclick = async () => {
     const name = await promptModal('Rename album', 'Album name', album.name);
     if (name && name !== album.name) { await api(`/api/albums/${id}`, { method: 'PATCH', body: { name } }); route(); }
   };
-  $('#albumAdd').onclick = () => $('#fileInput').click();
-  $('#albumDel').onclick = async () => {
-    if (!(await confirmModal(`Delete "${album.name}"?`, 'The album is removed. Its photos and videos stay in your library.', 'Delete album'))) return;
+  if (canAdd) $('#albumAdd').onclick = () => $('#fileInput').click();
+  if (owner) $('#albumShare').onclick = () => shareModal(album);
+  if ($('#albumMembers')) $('#albumMembers').onclick = () => shareModal(album);
+  if (!owner) $('#albumLeave').onclick = async () => {
+    if (!(await confirmModal(`Leave "${album.name}"?`, `It disappears from your albums.${canAdd ? ' Anything you added to it is taken out of the album (it stays in your library).' : ''} ${album.owner_name || 'The owner'} can share it with you again.`, 'Leave album'))) return;
+    await api(`/api/albums/${id}/leave`, { method: 'POST' });
+    toast(`You left ${album.name}`); location.hash = '#/albums';
+  };
+  if (owner) $('#albumDel').onclick = async () => {
+    if (!(await confirmModal(`Delete "${album.name}"?`, `The album is removed${album.share_count ? ` for everyone it's shared with` : ''}. Its photos and videos stay in your library.`, 'Delete album'))) return;
     await api(`/api/albums/${id}`, { method: 'DELETE' });
     location.hash = '#/albums';
   };
 }
 
+// Share an album: for each person, not shared / can view / can add.
+async function shareModal(album) {
+  const [{ people }, { members }] = await Promise.all([api('/api/people'), api(`/api/albums/${album.id}/shares`)]);
+  const level = new Map(members.map((m) => [m.id, m.can_add ? 'add' : 'view']));
+  const body = $('#modalBody');
+  body.innerHTML = `<h2>Share "${esc(album.name)}"</h2>
+    <p class="hint" style="margin:0 0 14px">People you share with see this album under Albums. <b>Can add</b> also lets them add their own photos and videos; they can take out only what they added.</p>
+    ${people.length ? `<div class="share-list">${people.map((u) => `<div class="share-row">${avatarHtml(u)}<span class="who">${esc(u.display_name)} <small class="muted">@${esc(u.username)}</small></span>
+      <select data-user="${u.id}" aria-label="Access for ${esc(u.display_name)}">
+        <option value="">Not shared</option><option value="view" ${level.get(u.id) === 'view' ? 'selected' : ''}>Can view</option><option value="add" ${level.get(u.id) === 'add' ? 'selected' : ''}>Can add</option>
+      </select></div>`).join('')}</div>` : `<p class="muted">There's nobody else on this server yet. ${state.user.is_admin ? 'Add people under Settings, Users.' : 'Ask an admin to add accounts.'}</p>`}
+    <div class="form-error" hidden></div>
+    <div class="row"><button class="btn ghost" data-cancel>Cancel</button>${people.length ? '<button class="btn primary" data-save>Save</button>' : ''}</div>`;
+  openModal();
+  body.onclick = async (e) => {
+    if (e.target.closest('[data-cancel]')) return closeModal();
+    if (!e.target.closest('[data-save]')) return;
+    const shares = $$('select[data-user]', body).filter((x) => x.value).map((x) => ({ user_id: +x.dataset.user, can_add: x.value === 'add' }));
+    const dropped = members.filter((m) => !shares.some((x) => x.user_id === m.id));
+    if (dropped.length && !(await confirmModal(`Stop sharing with ${dropped.map((m) => m.display_name).join(', ')}?`, 'They lose access to the album, and anything they added is taken out of it (it stays in their own library).', 'Stop sharing'))) return shareModal(album);
+    try {
+      const a = await api(`/api/albums/${album.id}/shares`, { method: 'PUT', body: { shares } });
+      closeModal(); toast(a.share_count ? `Shared with ${plural(a.share_count, 'person', 'people')}` : 'No longer shared'); route();
+    } catch (ex) { const err = $('.form-error', body); err.textContent = ex.message; err.hidden = false; }
+  };
+}
+
 async function pickAlbum(photoIds, done) {
-  const { albums } = await api('/api/albums');
+  const albums = (await api('/api/albums')).albums.filter((a) => a.role !== 'viewer');
   const body = $('#modalBody');
   body.innerHTML = `<h2>Add ${plural(photoIds.length, 'item')} to album</h2><div class="list">
     <button data-new="1"><span class="ph">${ICON.plus}</span><span>New album…</span></button>
-    ${albums.map((a) => `<button data-id="${a.id}">${a.cover_id ? `<img src="/media/thumb/${a.cover_id}" alt="">` : `<span class="ph">${ICON.folder}</span>`}<span><b>${esc(a.name)}</b><br><small class="muted">${plural(a.count, 'item')}</small></span></button>`).join('')}
+    ${albums.map((a) => `<button data-id="${a.id}">${a.cover_id ? `<img src="/media/thumb/${a.cover_id}" alt="">` : `<span class="ph">${ICON.folder}</span>`}<span><b>${esc(a.name)}</b><br><small class="muted">${a.role === 'contributor' ? `Shared by ${esc(a.owner_name || 'someone')} · ` : ''}${plural(a.count, 'item')}</small></span></button>`).join('')}
     </div><div class="row"><button class="btn ghost" data-cancel="1">Cancel</button></div>`;
   openModal();
   body.onclick = async (e) => {
@@ -1463,7 +1503,7 @@ async function uploadFiles(files) {
   if (!ok.length) return toast(skipped ? 'Those files aren\'t supported. Picturd takes JPEG, PNG, WebP, GIF, TIFF, AVIF, MP4, MOV, WebM and MKV.' : 'No files');
   const driveId = await chooseUploadTarget(ok.length);
   if (driveId == null) return;
-  const albumId = state.album?.id;
+  const albumId = state.album && state.album.role !== 'viewer' ? state.album.id : undefined;
   const box = $('#uploads'); box.hidden = false;
   const total = ok.reduce((s, f) => s + f.size, 0) || 1;
   let sent = 0, current = '';

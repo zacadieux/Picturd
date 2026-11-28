@@ -504,3 +504,13 @@ body.trash-mode .selbar { background: var(--ink); color: var(--bg); }
 .keep-tag { color: var(--accent); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
 button.link { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 @media (max-width: 600px) { .dupe-items { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } .dupe-head .spacer { flex-basis: 100%; } }
+
+/* ---------- Shared albums ---------- */
+.section-title { font-size: 18px; margin: 28px 0 12px; }
+.album-card .cover { position: relative; }
+.shared-tag { position: absolute; right: 8px; bottom: 8px; display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 99px; background: #000a; color: #fff; font-size: 12px; font-weight: 600; }
+.shared-tag svg { width: 14px; height: 14px; }
+.share-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; max-height: 50vh; overflow: auto; }
+.share-row { display: flex; align-items: center; gap: 10px; padding: 6px 4px; }
+.share-row .who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.share-row select { font: inherit; font-size: 13px; padding: 7px 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
