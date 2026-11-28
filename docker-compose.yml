@@ -7,14 +7,15 @@ services:
     ports:
       - "${PICTURD_PORT:-3000}:3000"
     environment:
-      # Set a password to require sign-in (any username works). Leave empty for no auth.
-      PICTURD_PASSWORD: "${PICTURD_PASSWORD:-}"
-      MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-200}"
-      # Timezone used to interpret file dates for photos without EXIF.
+      # Largest single upload, in MB (videos can be big).
+      MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-4096}"
+      # Timezone used to interpret file dates when a photo has no EXIF date.
       TZ: "${TZ:-UTC}"
+      # Set to 1 when running behind a reverse proxy (Caddy, Traefik, nginx) so secure cookies work.
+      TRUST_PROXY: "${TRUST_PROXY:-}"
     volumes:
-      # Library: originals, thumbnails, previews and the SQLite database.
+      # Library: originals, thumbnails, previews and the SQLite database (accounts included).
       - ./data:/data
-      # Optional: a folder of existing photos to bulk-import (read-only).
-      # Run: docker compose exec picturd node src/import.js /import
+      # Optional: a folder of existing photos/videos to bulk-import (read-only).
+      #   docker compose exec picturd node src/import.js --user <username> /import
       - "${PICTURD_IMPORT_DIR:-./import}:/import:ro"

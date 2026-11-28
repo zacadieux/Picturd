@@ -16,17 +16,23 @@ const db = new Database(path.join(DATA_DIR, 'picturd.db'));
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS photos (
+const SCHEMA_VERSION = 2;
+
+const PHOTOS_TABLE = `
+CREATE TABLE photos (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  stored_name TEXT NOT NULL,
+  user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  media_type TEXT NOT NULL DEFAULT 'image',   -- 'image' | 'video'
+  stored_name TEXT NOT NULL,                  -- path under originals/; derivatives use the same stem
   original_name TEXT NOT NULL,
   mime TEXT,
   size INTEGER,
   width INTEGER,
   height INTEGER,
-  taken_at TEXT NOT NULL,          -- ISO 8601, local time of capture when known
-  taken_at_source TEXT NOT NULL,   -- 'exif' | 'file'
+  duration REAL,                              -- seconds, videos only
+  video_codec TEXT,
+  taken_at TEXT NOT NULL,                     -- naive local ISO timestamp
+  taken_at_source TEXT NOT NULL,              -- 'exif' | 'metadata' | 'file' | 'manual'
   camera TEXT,
   lens TEXT,
   iso INTEGER,
@@ -35,28 +41,86 @@ CREATE TABLE IF NOT EXISTS photos (
   focal_length REAL,
   latitude REAL,
   longitude REAL,
-  sha256 TEXT NOT NULL UNIQUE,
+  sha256 TEXT NOT NULL,
   favorite INTEGER NOT NULL DEFAULT 0,
-  uploaded_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-);
-CREATE INDEX IF NOT EXISTS idx_photos_taken ON photos(taken_at DESC, id DESC);
-CREATE INDEX IF NOT EXISTS idx_photos_name ON photos(original_name);
+  uploaded_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  UNIQUE (user_id, sha256)
+)`;
 
-CREATE TABLE IF NOT EXISTS albums (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  name TEXT NOT NULL,
-  description TEXT,
-  cover_photo_id INTEGER REFERENCES photos(id) ON DELETE SET NULL,
-  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-);
+function migrate() {
+  const version = db.pragma('user_version', { simple: true });
+  if (version >= SCHEMA_VERSION) return;
+  const hasPhotos = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='photos'").get();
 
-CREATE TABLE IF NOT EXISTS album_photos (
-  album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
-  photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
-  added_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  PRIMARY KEY (album_id, photo_id)
-);
-CREATE INDEX IF NOT EXISTS idx_album_photos_photo ON album_photos(photo_id);
-`);
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    display_name TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    is_admin INTEGER NOT NULL DEFAULT 0,
+    color TEXT NOT NULL DEFAULT '#1f7a78',
+    settings TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  );
+  CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    expires_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+  `);
+
+  const tx = db.transaction(() => {
+    if (!hasPhotos) {
+      db.exec(PHOTOS_TABLE);
+      db.exec(`CREATE TABLE albums (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        description TEXT,
+        cover_photo_id INTEGER REFERENCES photos(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+      );
+      CREATE TABLE album_photos (
+        album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+        photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+        added_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        PRIMARY KEY (album_id, photo_id)
+      );`);
+    } else {
+      // v1 -> v2: photos gain owner + video columns, and dedupe becomes per user.
+      // Rows keep user_id NULL until the first account is created, which then claims them.
+      // Standard SQLite table rebuild: create new, copy, drop old, rename new (keeps child FKs pointing at "photos").
+      db.exec(PHOTOS_TABLE.replace('CREATE TABLE photos', 'CREATE TABLE photos_v2'));
+      db.exec(`INSERT INTO photos_v2 (id, stored_name, original_name, mime, size, width, height, taken_at, taken_at_source,
+          camera, lens, iso, aperture, exposure, focal_length, latitude, longitude, sha256, favorite, uploaded_at)
+        SELECT id, stored_name, original_name, mime, size, width, height, taken_at, taken_at_source,
+          camera, lens, iso, aperture, exposure, focal_length, latitude, longitude, sha256, favorite, uploaded_at FROM photos`);
+      db.exec('DROP INDEX IF EXISTS idx_photos_taken; DROP INDEX IF EXISTS idx_photos_name; DROP TABLE photos');
+      db.exec('ALTER TABLE photos_v2 RENAME TO photos');
+      db.exec('ALTER TABLE albums ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE');
+      // v1 kept derivatives as <sha256>.webp; v2 names them after stored_name.
+      for (const p of db.prepare('SELECT stored_name, sha256 FROM photos').all()) {
+        for (const dir of [DIRS.thumbs, DIRS.previews]) {
+          const from = path.join(dir, `${p.sha256}.webp`);
+          const to = path.join(dir, p.stored_name.replace(/\.[^./]+$/, '') + '.webp');
+          if (fs.existsSync(from)) { fs.mkdirSync(path.dirname(to), { recursive: true }); fs.renameSync(from, to); }
+        }
+      }
+    }
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_photos_user_taken ON photos(user_id, taken_at DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_albums_user ON albums(user_id);
+      CREATE INDEX IF NOT EXISTS idx_album_photos_photo ON album_photos(photo_id);
+    `);
+    db.pragma(`user_version = ${SCHEMA_VERSION}`);
+  });
+  // Table rebuilds need FK enforcement off; the pragma is ignored inside a transaction.
+  db.pragma('foreign_keys = OFF');
+  try { tx(); } finally { db.pragma('foreign_keys = ON'); }
+}
+migrate();
 
 module.exports = { db, DIRS };

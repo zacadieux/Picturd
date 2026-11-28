@@ -1,5 +1,5 @@
 // Turn a free-text query into SQL conditions.
-// Understands: 2023 · 2023-06 · 2023-06-15 · "june" · "june 2023" · "15 june 2023"; everything else matches filename or camera.
+// Understands: video(s) · photo(s) · 2023 · 2023-06 · 2023-06-15 · "june" · "june 2023" · "15 june 2023"; everything else matches filename or camera.
 const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
 
 function monthIndex(tok) {
@@ -12,13 +12,15 @@ function parseQuery(q) {
   const params = [];
   const text = [];
   const tokens = String(q || '').toLowerCase().trim().split(/[\s,]+/).filter(Boolean);
-  let year = null, month = null, day = null;
+  let year = null, month = null, day = null, type = null;
 
   for (const t of tokens) {
     let m;
     if ((m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/))) { year = m[1]; month = +m[2]; day = +m[3]; }
     else if ((m = t.match(/^(\d{4})-(\d{1,2})$/))) { year = m[1]; month = +m[2]; }
     else if (/^(19|20)\d{2}$/.test(t)) year = t;
+    else if (t === 'video' || t === 'videos') type = 'video';
+    else if (t === 'photo' || t === 'photos') type = 'image';
     else if (/^\d{1,2}(st|nd|rd|th)?$/.test(t) && +parseInt(t, 10) <= 31) day = parseInt(t, 10);
     else if (monthIndex(t) >= 0 && !/\./.test(t)) month = monthIndex(t) + 1;
     else text.push(t);
@@ -27,6 +29,7 @@ function parseQuery(q) {
   if (day && !month && !year) { text.push(String(day)); day = null; }
 
   const pad = (n) => String(n).padStart(2, '0');
+  if (type) { where.push('media_type = ?'); params.push(type); }
   if (year) { where.push("substr(taken_at, 1, 4) = ?"); params.push(year); }
   if (month) { where.push("substr(taken_at, 6, 2) = ?"); params.push(pad(month)); }
   if (day) { where.push("substr(taken_at, 9, 2) = ?"); params.push(pad(day)); }

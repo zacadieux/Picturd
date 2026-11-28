@@ -1,0 +1,80 @@
+const crypto = require('crypto');
+const { db } = require('./db');
+
+const SESSION_DAYS = 30;
+const COOKIE = 'picturd_session';
+
+function hashPassword(pw) {
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.scryptSync(pw, salt, 64, { N: 16384, r: 8, p: 1 });
+  return `scrypt$16384$${salt.toString('base64')}$${hash.toString('base64')}`;
+}
+function verifyPassword(pw, stored) {
+  const [alg, N, salt, hash] = String(stored).split('$');
+  if (alg !== 'scrypt') return false;
+  const expected = Buffer.from(hash, 'base64');
+  const got = crypto.scryptSync(pw, Buffer.from(salt, 'base64'), expected.length, { N: +N, r: 8, p: 1 });
+  return crypto.timingSafeEqual(got, expected);
+}
+
+const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
+
+function createSession(res, req, userId) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  const expires = new Date(Date.now() + SESSION_DAYS * 864e5);
+  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(sha(token), userId, expires.toISOString());
+  res.cookie(COOKIE, token, { httpOnly: true, sameSite: 'lax', secure: req.secure, expires, path: '/' });
+}
+function destroySession(req, res) {
+  const token = readCookie(req);
+  if (token) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha(token));
+  res.clearCookie(COOKIE, { path: '/' });
+}
+function readCookie(req) {
+  const m = new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`).exec(req.headers.cookie || '');
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
+const sessionUser = db.prepare(`SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?`);
+function loadUser(req, res, next) {
+  const token = readCookie(req);
+  req.user = token ? sessionUser.get(sha(token), new Date().toISOString()) || null : null;
+  next();
+}
+function requireUser(req, res, next) {
+  if (!req.user) return res.status(401).json({ error: 'Sign in required' });
+  next();
+}
+function requireAdmin(req, res, next) {
+  if (!req.user?.is_admin) return res.status(403).json({ error: 'Admins only' });
+  next();
+}
+
+// Block cross-site state changes: browsers send Origin on POST/PATCH/DELETE.
+function sameOrigin(req, res, next) {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+  const origin = req.headers.origin;
+  if (origin && new URL(origin).host !== req.headers.host) return res.status(403).json({ error: 'Cross-origin request blocked' });
+  next();
+}
+
+// Simple in-memory limiter for sign-in attempts: 10 per 15 minutes per IP.
+const attempts = new Map();
+function loginLimiter(req, res, next) {
+  const now = Date.now(), key = req.ip;
+  const a = attempts.get(key);
+  if (a && a.reset > now && a.count >= 10) return res.status(429).json({ error: 'Too many attempts. Try again in a few minutes.' });
+  if (!a || a.reset <= now) attempts.set(key, { count: 0, reset: now + 15 * 60e3 });
+  req.countAttempt = () => attempts.get(key).count++;
+  req.clearAttempts = () => attempts.delete(key);
+  next();
+}
+
+function publicUser(u) {
+  if (!u) return null;
+  let settings = {};
+  try { settings = JSON.parse(u.settings || '{}'); } catch {}
+  return { id: u.id, username: u.username, display_name: u.display_name, is_admin: !!u.is_admin, color: u.color, settings, created_at: u.created_at };
+}
+
+module.exports = { hashPassword, verifyPassword, createSession, destroySession, loadUser, requireUser, requireAdmin, sameOrigin, loginLimiter, publicUser };

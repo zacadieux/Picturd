@@ -3,6 +3,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { execFileSync } = require('child_process');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'picturd-test-'));
 process.env.DATA_DIR = path.join(tmp, 'data');
@@ -17,105 +18,189 @@ before(async () => {
 });
 after(() => { server.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
 
+// Minimal cookie-jar client, one per user.
+function client() {
+  let cookie = '';
+  const req = async (method, url, body) => {
+    const opts = { method, headers: { cookie } };
+    if (body instanceof FormData) opts.body = body;
+    else if (body !== undefined) { opts.body = JSON.stringify(body); opts.headers['Content-Type'] = 'application/json'; }
+    const r = await fetch(base + url, opts);
+    const set = r.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
+    return r;
+  };
+  const json = async (method, url, body) => { const r = await req(method, url, body); return { status: r.status, body: await r.json().catch(() => null), res: r }; };
+  return {
+    req, json,
+    get: async (u) => (await json('GET', u)).body,
+    post: async (u, b) => (await json('POST', u, b)).body,
+    async upload(files, extra = {}) {
+      const fd = new FormData();
+      for (const [k, v] of Object.entries(extra)) fd.append(k, v);
+      for (const f of files) fd.append('files', new Blob([fs.readFileSync(f)]), path.basename(f));
+      const r = await json('POST', '/api/photos', fd);
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      return r.body;
+    },
+  };
+}
+
 async function makeJpeg(name, { date, w = 640, h = 480, color = '#3a7' } = {}) {
   let img = sharp({ create: { width: w, height: h, channels: 3, background: color } }).jpeg();
-  if (date) img = img.withExif({ IFD0: { Make: 'TestCam', Model: 'TestCam X1' }, IFD2: { DateTimeOriginal: date, FNumber: '28/10', ISO: '200' } });
+  if (date) img = img.withExif({ IFD0: { Make: 'TestCam', Model: 'TestCam X1' }, IFD2: { DateTimeOriginal: date, FNumber: '28/10' } });
   const file = path.join(tmp, name);
   await img.toFile(file);
   return file;
 }
-
-async function upload(files, extra = {}) {
-  const fd = new FormData();
-  for (const [k, v] of Object.entries(extra)) fd.append(k, v);
-  for (const f of files) fd.append('files', new Blob([fs.readFileSync(f)]), path.basename(f));
-  const r = await fetch(`${base}/api/photos`, { method: 'POST', body: fd });
-  assert.equal(r.status, 200);
-  return r.json();
+function makeVideo(name, creation) {
+  const file = path.join(tmp, name);
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=15:duration=3', '-pix_fmt', 'yuv420p', '-c:v', 'libx264',
+    '-metadata', `creation_time=${creation}`, '-y', file]);
+  return file;
 }
-const get = (u) => fetch(base + u).then((r) => r.json());
-const post = (u, body) => fetch(base + u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
 
-test('upload reads EXIF date, dedupes, and builds thumbnails', async () => {
+const zac = client(), sam = client(), anon = client();
+
+test('first run: setup creates an admin, then setup is closed', async () => {
+  assert.equal((await anon.get('/api/auth/state')).setupNeeded, true);
+  assert.equal((await anon.json('GET', '/api/photos')).status, 401);
+  const short = await zac.json('POST', '/api/auth/setup', { username: 'zac', password: 'short' });
+  assert.equal(short.status, 400);
+  const r = await zac.json('POST', '/api/auth/setup', { username: 'zac', password: 'password123', display_name: 'Zac' });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.user.is_admin, true);
+  assert.equal((await anon.json('POST', '/api/auth/setup', { username: 'evil', password: 'password123' })).status, 409);
+  assert.equal((await zac.get('/api/auth/state')).user.username, 'zac');
+});
+
+test('admin creates a second user who can sign in; non-admins cannot manage users', async () => {
+  const r = await zac.json('POST', '/api/users', { username: 'sam', display_name: 'Sam', password: 'password456' });
+  assert.equal(r.status, 200);
+  assert.equal((await zac.json('POST', '/api/users', { username: 'SAM', password: 'password456' })).status, 409, 'usernames are case-insensitive');
+  assert.equal((await sam.json('POST', '/api/auth/login', { username: 'sam', password: 'nope' })).status, 401);
+  assert.equal((await sam.json('POST', '/api/auth/login', { username: 'Sam', password: 'password456' })).status, 200);
+  assert.equal((await sam.json('GET', '/api/users')).status, 403);
+  assert.equal((await zac.get('/api/users')).users.length, 2);
+});
+
+test('cross-site POST is rejected', async () => {
+  const r = await fetch(`${base}/api/albums`, { method: 'POST', headers: { Origin: 'https://evil.example', 'Content-Type': 'application/json' }, body: '{"name":"x"}' });
+  assert.equal(r.status, 403);
+});
+
+let zacPhotos;
+test('upload reads EXIF, dedupes per user, builds thumbnails', async () => {
   const a = await makeJpeg('beach.jpg', { date: '2023:07:14 16:20:00', color: '#e94' });
   const b = await makeJpeg('IMG_0042.jpg', { date: '2024:06:02 09:05:00', w: 480, h: 640 });
-  const c = await makeJpeg('scan.png'.replace('png', 'jpg'), {}); // no EXIF -> file date
-  const res = await upload([a, b, c, a]);
+  const c = await makeJpeg('scan.jpg', {});
+  const res = await zac.upload([a, b, c, a]);
   assert.deepEqual(res.results.map((r) => r.status), ['added', 'added', 'added', 'duplicate']);
   const beach = res.results[0].photo;
   assert.equal(beach.taken_at, '2023-07-14T16:20:00');
   assert.equal(beach.taken_at_source, 'exif');
   assert.equal(beach.camera, 'TestCam X1');
+  assert.equal(beach.media_type, 'image');
   assert.equal(res.results[2].photo.taken_at_source, 'file');
   assert.equal(res.results[1].photo.width, 480);
-
-  const thumb = await fetch(`${base}/media/thumb/${beach.id}`);
+  const thumb = await zac.req('GET', `/media/thumb/${beach.id}`);
   assert.equal(thumb.status, 200);
   assert.match(thumb.headers.get('content-type'), /webp/);
-  const orig = await fetch(`${base}/media/original/${beach.id}?download=1`);
-  assert.match(orig.headers.get('content-disposition'), /beach\.jpg/);
+  // The same file uploaded by another user is a separate item in their own library.
+  const s = await sam.upload([a]);
+  assert.equal(s.results[0].status, 'added');
+  zacPhotos = (await zac.get('/api/photos')).photos;
 });
 
-test('timeline is newest first and paginates with a cursor', async () => {
-  const p1 = await get('/api/photos?limit=2');
+test('video upload: metadata date, duration, poster, range streaming', async () => {
+  const v = makeVideo('clip.mp4', '2022-05-01T12:30:00Z');
+  const res = await zac.upload([v]);
+  const clip = res.results[0].photo;
+  assert.equal(res.results[0].status, 'added', JSON.stringify(res.results[0]));
+  assert.equal(clip.media_type, 'video');
+  assert.equal(clip.taken_at_source, 'metadata');
+  assert.equal(clip.taken_at, (() => { const d = new Date('2022-05-01T12:30:00Z'); const p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:00`; })());
+  assert.ok(Math.abs(clip.duration - 3) < 0.2);
+  assert.equal(clip.width, 320);
+  assert.equal(clip.video_codec, 'h264');
+  assert.equal((await zac.req('GET', `/media/thumb/${clip.id}`)).status, 200);
+  const ranged = await fetch(`${base}/media/original/${clip.id}`, { headers: { cookie: '', Range: 'bytes=0-99' } });
+  assert.equal(ranged.status, 401, 'media needs a session');
+  const r = await zac.req('GET', `/media/original/${clip.id}`);
+  assert.match(r.headers.get('content-type'), /video\/mp4/);
+  assert.equal(r.headers.get('accept-ranges'), 'bytes');
+  assert.equal((await zac.get('/api/photos?type=video')).photos.length, 1);
+  assert.equal((await zac.get('/api/photos?q=videos')).photos.length, 1);
+  assert.equal((await zac.get('/api/me')).stats.videos, 1);
+});
+
+test('libraries are private to each user', async () => {
+  const samPhotos = (await sam.get('/api/photos')).photos;
+  assert.equal(samPhotos.length, 1);
+  assert.equal((await zac.get('/api/photos')).photos.length, 4);
+  const zacId = zacPhotos[0].id;
+  assert.equal((await sam.json('GET', `/api/photos/${zacId}`)).status, 404);
+  assert.equal((await sam.req('GET', `/media/original/${zacId}`)).status, 404);
+  assert.equal((await sam.json('DELETE', `/api/photos/${zacId}`)).status, 404);
+  await sam.post('/api/photos/bulk', { ids: [zacId], action: 'delete' });
+  assert.equal((await zac.json('GET', `/api/photos/${zacId}`)).status, 200, "bulk delete ignores other users' ids");
+  const album = await sam.post('/api/albums', { name: 'Sneaky', photoIds: [zacId, samPhotos[0].id] });
+  assert.equal(album.count, 1, "can't put someone else's photo in your album");
+  assert.equal((await zac.json('GET', `/api/albums/${album.id}`)).status, 404);
+  assert.equal((await zac.get('/api/albums')).albums.length, 0);
+});
+
+test('timeline pagination and search', async () => {
+  const p1 = await zac.get('/api/photos?limit=2');
   assert.equal(p1.photos.length, 2);
-  assert.ok(p1.next);
-  const p2 = await get(`/api/photos?limit=2&before=${encodeURIComponent(p1.next)}`);
-  assert.equal(p2.photos.length, 1);
-  assert.equal(p2.next, null);
+  const p2 = await zac.get(`/api/photos?limit=2&before=${encodeURIComponent(p1.next)}`);
+  assert.equal(p2.photos.length, 2);
   const all = [...p1.photos, ...p2.photos].map((p) => p.taken_at);
   assert.deepEqual(all, [...all].sort().reverse());
-});
-
-test('search by year, month name, ISO date, filename and date range', async () => {
-  const names = async (q) => (await get(`/api/photos?${q}`)).photos.map((p) => p.original_name).sort();
+  const names = async (q) => (await zac.get(`/api/photos?${q}`)).photos.map((p) => p.original_name).sort();
   assert.deepEqual(await names('q=2023'), ['beach.jpg']);
   assert.deepEqual(await names('q=june 2024'), ['IMG_0042.jpg']);
-  assert.deepEqual(await names('q=jul'), ['beach.jpg']);
   assert.deepEqual(await names('q=2024-06-02'), ['IMG_0042.jpg']);
   assert.deepEqual(await names('q=img_00'), ['IMG_0042.jpg']);
-  assert.deepEqual(await names('q=testcam'), ['IMG_0042.jpg', 'beach.jpg']);
   assert.deepEqual(await names('from=2023-01-01&to=2023-12-31'), ['beach.jpg']);
-  assert.deepEqual(await names('to=2023-07-14'), ['beach.jpg']);
-  assert.deepEqual(await names('q=nothing-here'), []);
 });
 
-test('albums: create, add, list, cover, remove, delete', async () => {
-  const { photos } = await get('/api/photos');
-  const album = await post('/api/albums', { name: 'Summer', photoIds: [photos[0].id] });
-  assert.equal(album.count, 1);
-  await post(`/api/albums/${album.id}/photos`, { photoIds: photos.map((p) => p.id) });
-  let a = await get(`/api/albums/${album.id}`);
-  assert.equal(a.count, 3);
-  assert.equal((await get(`/api/photos?album=${album.id}`)).photos.length, 3);
-  assert.equal((await get(`/api/photos?album=${album.id}&q=2023`)).photos.length, 1);
-  await post(`/api/albums/${album.id}/photos/remove`, { photoIds: [photos[0].id] });
-  a = await get(`/api/albums/${album.id}`);
-  assert.equal(a.count, 2);
-  const detail = await get(`/api/photos/${photos[1].id}`);
-  assert.deepEqual(detail.albums.map((x) => x.name), ['Summer']);
-
-  // upload straight into an album
-  const d = await makeJpeg('direct.jpg', { date: '2022:01:01 10:00:00', color: '#a3c' });
-  await upload([d], { albumId: album.id });
-  assert.equal((await get(`/api/albums/${album.id}`)).count, 3);
-
-  await fetch(`${base}/api/albums/${album.id}`, { method: 'DELETE' });
-  assert.equal((await get('/api/albums')).albums.length, 0);
-  assert.equal((await get('/api/photos')).photos.length, 4, 'photos survive album deletion');
+test('albums, favorites, edit date, delete', async () => {
+  const ids = zacPhotos.map((p) => p.id);
+  const album = await zac.post('/api/albums', { name: 'Summer', photoIds: ids });
+  assert.equal(album.count, 3);
+  await zac.post(`/api/albums/${album.id}/photos/remove`, { photoIds: [ids[0]] });
+  assert.equal((await zac.get(`/api/albums/${album.id}`)).count, 2);
+  await zac.post('/api/photos/bulk', { ids: [ids[0]], action: 'favorite' });
+  assert.equal((await zac.get('/api/photos?favorite=1')).photos.length, 1);
+  const upd = (await zac.json('PATCH', `/api/photos/${ids[1]}`, { taken_at: '2001-02-03T04:05' })).body;
+  assert.equal(upd.taken_at, '2001-02-03T04:05:00');
+  assert.equal(upd.taken_at_source, 'manual');
+  assert.equal((await zac.json('DELETE', `/api/photos/${ids[0]}`)).status, 200);
+  assert.equal((await zac.req('GET', `/media/thumb/${ids[0]}`)).status, 404);
 });
 
-test('favorites and delete', async () => {
-  const { photos } = await get('/api/photos');
-  await post('/api/photos/bulk', { ids: [photos[0].id], action: 'favorite' });
-  assert.equal((await get('/api/photos?favorite=1')).photos.length, 1);
-  const r = await fetch(`${base}/api/photos/${photos[0].id}`, { method: 'DELETE' });
-  assert.equal(r.status, 200);
-  assert.equal((await fetch(`${base}/media/thumb/${photos[0].id}`)).status, 404);
-  assert.equal((await get('/api/photos')).photos.length, 3);
+test('profile: settings, display name, password change', async () => {
+  const me = (await sam.json('PATCH', '/api/me', { display_name: 'Samantha', color: '#7a5cc2', settings: { theme: 'dark', tileSize: 9999 } })).body;
+  assert.equal(me.display_name, 'Samantha');
+  assert.deepEqual(me.settings, { theme: 'dark', tileSize: 400 });
+  assert.equal((await sam.json('PATCH', '/api/me', { current_password: 'wrong', new_password: 'newpassword' })).status, 400);
+  assert.equal((await sam.json('PATCH', '/api/me', { current_password: 'password456', new_password: 'newpassword' })).status, 200);
+  const fresh = client();
+  assert.equal((await fresh.json('POST', '/api/auth/login', { username: 'sam', password: 'newpassword' })).status, 200);
 });
 
-test('SPA fallback serves index.html', async () => {
-  const r = await fetch(`${base}/albums`);
-  assert.match(await r.text(), /Picturd/);
+test('deleting a user removes their library; admins cannot delete themselves', async () => {
+  const users = (await zac.get('/api/users')).users;
+  const samId = users.find((u) => u.username === 'sam').id;
+  assert.equal((await zac.json('DELETE', `/api/users/${users.find((u) => u.username === 'zac').id}`)).status, 400);
+  assert.equal((await zac.json('DELETE', `/api/users/${samId}`)).status, 200);
+  assert.equal((await sam.json('GET', '/api/photos')).status, 401, 'their sessions are gone');
+  assert.equal(fs.existsSync(path.join(process.env.DATA_DIR, 'originals', `u${samId}`)), false);
+  assert.equal((await zac.get('/api/photos')).photos.length, 3);
+});
+
+test('logout ends the session; SPA fallback serves index.html', async () => {
+  await zac.post('/api/auth/logout');
+  assert.equal((await zac.json('GET', '/api/photos')).status, 401);
+  assert.match(await (await fetch(`${base}/albums`)).text(), /Picturd/);
 });

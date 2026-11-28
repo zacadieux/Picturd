@@ -1,39 +1,43 @@
 # Picturd
 
-A small, self-hosted photo gallery. Upload your photos and Picturd sorts them into a timeline by the date they were taken (read from EXIF), makes fast thumbnails, and lets you organise them into albums.
+A small, self-hosted photo and video gallery for a household or a group of friends. Everyone gets their own account and private library. Upload photos and videos and Picturd sorts them into a timeline by the date they were taken, makes fast thumbnails, and lets you organise them into albums.
 
 ## Features
 
+- **Accounts with private libraries.** The first person to open Picturd creates the admin account. Admins add, remove and reset other accounts from **Manage users**. Each person only ever sees their own photos, videos and albums.
+- **Profiles**: display name, avatar color, password change, theme (system, light or dark) and thumbnail size, all saved to the account so they follow you between devices.
+- **Videos**: MP4, MOV, WebM, MKV, AVI, 3GP and MPEG. Picturd reads the recording date, duration, resolution and GPS (when present) with ffprobe, makes a poster thumbnail with ffmpeg, and plays videos in the viewer with seeking. Formats your browser can't play (for example some HEVC or AVI files) offer a download instead.
 - **Upload** with the button or by dragging files anywhere onto the page, with a progress panel. Duplicates are detected by content hash and skipped.
-- **Timeline** grouped by month and day, newest first, in a justified grid that keeps each photo's shape. It loads more as you scroll.
-- **EXIF**: capture date, camera, lens, aperture, shutter, focal length, ISO and GPS. Photos with no EXIF date fall back to the file's last-modified time.
-- **Thumbnails and previews** are generated as WebP on upload (480px and 2048px), with EXIF orientation applied. Originals are kept untouched.
+- **Timeline** grouped by month and day, newest first, in a justified grid that keeps each item's shape. Month headers stick while you scroll, and a **date scrubber** on the right jumps straight to any month.
+- **Zoom** the grid with the slider in the top bar.
+- **EXIF**: capture date, camera, lens, aperture, shutter, focal length, ISO and GPS. Items with no capture date fall back to the file's last-modified time, and you can **edit the date** from the info panel.
+- **Thumbnails and previews** are generated as WebP on upload, with orientation applied. Originals are kept untouched.
 - **Albums**: create, rename, delete, pick a cover, add from a selection, or upload straight into an album.
-- **Favorites**.
-- **Full-screen viewer** with arrow keys or swipe, an info panel (`I`), favorite (`F`), download original, add to album, and delete.
-- **Search** by date or filename: `2023`, `june 2024`, `2024-06-15`, `15 june 2024`, `IMG_42`, or a camera name. There is also a from/to date range filter.
-- **Multi-select**: click the circle on a photo, Shift-click for a range, or select a whole day at once. Then favorite, add to an album, remove from an album, or delete.
-- **Optional password** (HTTP Basic auth).
-- Works on phones, and follows the system light or dark theme.
+- **Favorites** and a **Videos** view.
+- **Full-screen viewer** with arrow keys or swipe, an info panel, favorite, download original, add to album, delete, and controls that fade away while you watch.
+- **Search** by date, filename, camera or type: `2023`, `june 2024`, `2024-06-15`, `IMG_42`, `videos`. There is also a from/to date range filter.
+- **Multi-select**: click the circle on an item, Shift-click for a range, or select a whole day at once.
+- **Keyboard shortcuts**: `/` search, `u` upload, `← →` navigate, `Space` play or pause, `i` info, `f` favorite, `?` show all.
+- Works on phones.
 
-Supported formats: JPEG, PNG, WebP, GIF, TIFF, AVIF. HEIC is not supported yet (see Roadmap).
+Supported photo formats: JPEG, PNG, WebP, GIF, TIFF, AVIF. HEIC is not supported yet (see Roadmap).
 
 ## Run with Docker Compose
 
 ```bash
-cp .env.example .env      # optional: set a password, port, timezone
+cp .env.example .env      # optional: port, timezone, upload limit
 docker compose up -d --build
 ```
 
-Then open http://localhost:3000.
+Then open http://localhost:3000 and create the first account. That account is the admin.
 
 Everything Picturd stores lives in `./data`:
 
 ```
 data/
-  picturd.db     SQLite database (metadata, albums)
-  originals/     your original files, in YYYY-MM folders
-  thumbs/        480px WebP thumbnails
+  picturd.db     SQLite database (accounts, metadata, albums)
+  originals/     original files, in u<user-id>/YYYY-MM folders
+  thumbs/        480px WebP thumbnails (video posters too)
   previews/      2048px WebP previews for the viewer
 ```
 
@@ -44,9 +48,9 @@ To back up, copy the `data` folder (stop the container first, or use `sqlite3 pi
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `PICTURD_PORT` | `3000` | Port on the host |
-| `PICTURD_PASSWORD` | empty | If set, the browser asks for a password (any username works) |
-| `MAX_UPLOAD_MB` | `200` | Largest single file accepted |
-| `TZ` | `UTC` | Timezone used for file dates when a photo has no EXIF date |
+| `MAX_UPLOAD_MB` | `4096` | Largest single file accepted |
+| `TZ` | `UTC` | Timezone used for file dates when an item has no capture date |
+| `TRUST_PROXY` | empty | Set to `1` behind a reverse proxy so client IPs and secure cookies work |
 | `PICTURD_IMPORT_DIR` | `./import` | Folder mounted read-only at `/import` for bulk import |
 
 ### Import an existing photo folder
@@ -54,62 +58,74 @@ To back up, copy the `data` folder (stop the container first, or use `sqlite3 pi
 Point `PICTURD_IMPORT_DIR` at your photo folder, restart, then run:
 
 ```bash
-docker compose exec picturd node src/import.js /import
+docker compose exec picturd node src/import.js --user <username> /import
 ```
 
-It walks the folder recursively and copies each photo into the library. Your source files are not changed. You can run it again later: photos already imported are skipped.
+It walks the folder recursively and copies each photo and video into that person's library. Your source files are not changed. You can run it again later: photos already imported are skipped.
 
 ### Exposing it to the internet
 
-Put Picturd behind a reverse proxy with HTTPS (Caddy, Traefik, nginx) and set `PICTURD_PASSWORD`. Basic auth sends the password with every request, so only use it over HTTPS.
+Put Picturd behind a reverse proxy with HTTPS (Caddy, Traefik, nginx) and set `TRUST_PROXY=1`. Sign-in uses an HTTP-only session cookie (30 days), passwords are hashed with scrypt, sign-in attempts are rate limited, and cross-site write requests are rejected.
+
+### Upgrading from v0.1
+
+v0.1 had no accounts. When v0.2 starts on an old `data` folder it upgrades the database in place, and the first account you create takes over the existing library and albums. Back up `data` before upgrading.
 
 ## Run without Docker
 
-Needs Node.js 20 or newer.
+Needs Node.js 20 or newer, and `ffmpeg` on the PATH for video support.
 
 ```bash
 npm install
 npm start              # http://localhost:3000, data in ./data
 npm run dev            # restarts on file changes
-npm test               # API tests
-npm run import -- /path/to/photos
+npm test               # API tests (needs ffmpeg for the video test)
+npm run import -- --user zac /path/to/photos
 ```
 
 ## How it is built
 
-- **Backend**: Node.js, Express, SQLite (better-sqlite3), sharp for image processing, exifr for EXIF.
+- **Backend**: Node.js, Express, SQLite (better-sqlite3), sharp for images, exifr for EXIF, ffmpeg/ffprobe for video.
 - **Frontend**: plain HTML, CSS and JavaScript modules in `public/`, with no build step.
 
 ```
-src/server.js   HTTP API, media serving, auth
-src/ingest.js   hashing, EXIF parsing, thumbnail/preview generation
+src/server.js   HTTP API, media serving, users
+src/auth.js     password hashing, sessions, rate limiting
+src/ingest.js   hashing, EXIF and video metadata, thumbnail/preview generation
 src/search.js   turns "june 2024 img" into SQL filters
 src/import.js   bulk import CLI
-src/db.js       schema and data folders
+src/db.js       schema, migrations and data folders
 public/         the web app
 test/           API tests (node --test)
 ```
 
 ### API
 
+All endpoints except `/api/auth/*` and `/healthz` need a signed-in session, and only ever touch the caller's own library.
+
 | Method | Path | |
 | --- | --- | --- |
+| `GET` | `/api/auth/state` | `{ setupNeeded, user }` |
+| `POST` | `/api/auth/setup` | first account only: `{ username, password, display_name }` |
+| `POST` | `/api/auth/login`, `/api/auth/logout` | |
+| `GET` / `PATCH` | `/api/me` | `display_name`, `color`, `settings`, `current_password` + `new_password` |
+| `GET` / `POST` | `/api/users` | admin only |
+| `PATCH` / `DELETE` | `/api/users/:id` | admin only: `is_admin`, `password`, `display_name` |
 | `POST` | `/api/photos` | multipart `files[]`, optional `albumId`, `lastModified[]` |
-| `GET` | `/api/photos` | `q`, `from`, `to`, `album`, `favorite=1`, `limit`, `before` (cursor) |
+| `GET` | `/api/photos` | `q`, `from`, `to`, `album`, `favorite=1`, `type=image\|video`, `limit`, `before` (cursor) |
 | `GET` / `PATCH` / `DELETE` | `/api/photos/:id` | PATCH accepts `favorite`, `taken_at` |
 | `POST` | `/api/photos/bulk` | `{ ids, action: delete \| favorite \| unfavorite }` |
-| `GET` | `/api/timeline` | photo counts per month |
+| `GET` | `/api/timeline` | item counts per month |
 | `GET` / `POST` | `/api/albums` | |
 | `GET` / `PATCH` / `DELETE` | `/api/albums/:id` | PATCH accepts `name`, `description`, `cover_photo_id` |
-| `POST` | `/api/albums/:id/photos` | `{ photoIds }` |
-| `POST` | `/api/albums/:id/photos/remove` | `{ photoIds }` |
-| `GET` | `/media/thumb/:id`, `/media/preview/:id`, `/media/original/:id` | |
+| `POST` | `/api/albums/:id/photos`, `/api/albums/:id/photos/remove` | `{ photoIds }` |
+| `GET` | `/media/thumb/:id`, `/media/preview/:id`, `/media/original/:id` | originals support Range requests |
 
 ## Roadmap ideas
 
 - HEIC/HEIF and RAW support (needs libheif / libraw in the image)
-- Video playback
+- Transcoding videos the browser can't play natively
 - Map view from GPS data
-- Multiple users and share links
+- Shared albums between users, and public share links
 - Background job queue for very large imports
 - Face and object search

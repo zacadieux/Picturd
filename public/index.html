@@ -3,39 +3,78 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>Picturd</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/app.css">
 </head>
-<body>
-  <aside class="sidebar">
+<body class="booting">
+  <!-- Sign-in / first-run setup -->
+  <section class="auth" id="auth" hidden>
+    <div class="auth-art" aria-hidden="true">
+      <div class="polaroid p1"></div><div class="polaroid p2"></div><div class="polaroid p3"></div>
+    </div>
+    <form class="auth-card" id="authForm" autocomplete="on">
+      <div class="brand big"><img src="/favicon.svg" alt="" width="40" height="40"><span>Picturd</span></div>
+      <h1 id="authTitle">Welcome back</h1>
+      <p class="muted" id="authSub">Sign in to your library.</p>
+      <label class="field" id="displayNameField" hidden><span>Your name</span><input name="display_name" autocomplete="name" maxlength="60"></label>
+      <label class="field"><span>Username</span><input name="username" autocomplete="username" required autocapitalize="none" spellcheck="false"></label>
+      <label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required minlength="1"></label>
+      <div class="form-error" id="authError" hidden></div>
+      <button class="btn primary block" id="authSubmit">Sign in</button>
+      <p class="muted small" id="authFoot">Ask the person who runs this server if you need an account.</p>
+    </form>
+  </section>
+
+  <aside class="sidebar" id="sidebar">
     <a class="brand" href="#/">
       <img src="/favicon.svg" alt="" width="28" height="28"><span>Picturd</span>
     </a>
     <nav>
-      <a href="#/" data-nav="timeline"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4z M4 15l4-4 4 4 3-3 5 5" /></svg>Timeline</a>
-      <a href="#/albums" data-nav="albums"><svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v10H3z" /></svg>Albums</a>
-      <a href="#/favorites" data-nav="favorites"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z" /></svg>Favorites</a>
+      <a href="#/" data-nav="timeline"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 15l4-4 4 4 3-3 5 5"/></svg>Timeline</a>
+      <a href="#/videos" data-nav="videos"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10l5-3v10l-5-3"/></svg>Videos</a>
+      <a href="#/albums" data-nav="albums"><svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v10H3z"/></svg>Albums</a>
+      <a href="#/favorites" data-nav="favorites"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>Favorites</a>
     </nav>
-    <div class="side-foot" id="stats"></div>
+    <div class="side-stats" id="stats"></div>
+    <div class="account" id="account">
+      <button class="account-btn" id="accountBtn" aria-haspopup="menu">
+        <span class="avatar" id="avatar"></span>
+        <span class="who"><b id="whoName"></b><small id="whoUser"></small></span>
+        <svg viewBox="0 0 24 24" class="chev"><path d="M7 14l5-5 5 5"/></svg>
+      </button>
+      <div class="menu" id="accountMenu" role="menu" hidden>
+        <a href="#/profile" role="menuitem"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>Profile &amp; settings</a>
+        <a href="#/users" role="menuitem" id="usersLink" hidden><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 19c1-3.4 3.6-5 6.5-5s5.5 1.6 6.5 5M16 4.5a3.5 3.5 0 0 1 0 7M18 14c2 .6 3.2 2.2 3.7 5"/></svg>Manage users</a>
+        <button role="menuitem" id="shortcutsBtn"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></svg>Keyboard shortcuts</button>
+        <hr>
+        <button role="menuitem" id="logoutBtn"><svg viewBox="0 0 24 24"><path d="M15 12H4M8 8l-4 4 4 4M13 4h6v16h-6"/></svg>Sign out</button>
+      </div>
+    </div>
   </aside>
+  <div class="scrim" id="scrim"></div>
 
   <div class="main">
     <header class="topbar">
       <button class="icon-btn menu-btn" id="menuBtn" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
-      <form class="search" id="searchForm" autocomplete="off">
+      <form class="search" id="searchForm" autocomplete="off" role="search">
         <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>
-        <input id="searchInput" type="search" placeholder="Search by date or filename: june 2024, 2023-08-14, IMG_42">
+        <input id="searchInput" type="search" placeholder="Search: june 2024, 2023-08-14, IMG_42, videos" aria-label="Search">
         <button type="button" class="chip" id="dateFilterBtn" title="Filter by date range">Dates</button>
       </form>
       <div class="date-pop" id="datePop" hidden>
         <label>From <input type="date" id="fromDate"></label>
         <label>To <input type="date" id="toDate"></label>
-        <div class="row"><button class="btn ghost" id="clearDates" type="button">Clear</button><button class="btn" id="applyDates" type="button">Apply</button></div>
+        <div class="row"><button class="btn ghost" id="clearDates" type="button">Clear</button><button class="btn primary" id="applyDates" type="button">Apply</button></div>
+      </div>
+      <div class="zoom" title="Thumbnail size">
+        <svg viewBox="0 0 24 24"><rect x="5" y="5" width="6" height="6" rx="1"/><rect x="13" y="5" width="6" height="6" rx="1"/><rect x="5" y="13" width="6" height="6" rx="1"/><rect x="13" y="13" width="6" height="6" rx="1"/></svg>
+        <input type="range" id="zoom" min="110" max="360" step="10" aria-label="Thumbnail size">
       </div>
       <label class="btn primary upload-btn">
         <svg viewBox="0 0 24 24"><path d="M12 16V4M6 10l6-6 6 6M4 20h16"/></svg><span>Upload</span>
-        <input type="file" id="fileInput" multiple accept="image/jpeg,image/png,image/webp,image/gif,image/tiff,image/avif" hidden>
+        <input type="file" id="fileInput" multiple accept="image/*,video/*,.mkv,.avi,.mov,.m4v,.3gp" hidden>
       </label>
     </header>
 
@@ -51,30 +90,37 @@
 
     <main id="view"></main>
   </div>
+  <nav class="scrubber" id="scrubber" hidden aria-label="Jump to date"></nav>
 
   <div class="viewer" id="viewer" hidden>
-    <div class="viewer-stage">
+    <div class="viewer-stage" id="vStage">
       <img id="viewerImg" alt="">
+      <video id="viewerVideo" controls playsinline preload="metadata" hidden></video>
+      <div class="v-unsupported" id="vUnsupported" hidden>
+        <p>Your browser can't play this video format.</p>
+        <a class="btn" id="vUnsupportedDl">Download to watch</a>
+      </div>
       <button class="nav prev" id="vPrev" aria-label="Previous"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
       <button class="nav next" id="vNext" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
     </div>
     <div class="viewer-top">
       <button class="icon-btn" id="vClose" aria-label="Close (Esc)"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
-      <div class="v-title" id="vTitle"></div>
+      <div class="v-title"><b id="vTitle"></b><small id="vSub"></small></div>
       <div class="spacer"></div>
-      <button class="icon-btn" id="vFav" aria-label="Favorite (F)"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg></button>
-      <button class="icon-btn" id="vAlbum" aria-label="Add to album"><svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v10H3z M12 12v5 M9.5 14.5h5"/></svg></button>
-      <a class="icon-btn" id="vDownload" aria-label="Download original"><svg viewBox="0 0 24 24"><path d="M12 4v12M6 10l6 6 6-6M4 20h16"/></svg></a>
-      <button class="icon-btn" id="vInfo" aria-label="Info (I)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg></button>
-      <button class="icon-btn" id="vDelete" aria-label="Delete"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg></button>
+      <span class="v-count" id="vCount"></span>
+      <button class="icon-btn" id="vFav" aria-label="Favorite (F)" title="Favorite (F)"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg></button>
+      <button class="icon-btn" id="vAlbum" aria-label="Add to album" title="Add to album"><svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v10H3z M12 12v5 M9.5 14.5h5"/></svg></button>
+      <a class="icon-btn" id="vDownload" aria-label="Download original" title="Download original"><svg viewBox="0 0 24 24"><path d="M12 4v12M6 10l6 6 6-6M4 20h16"/></svg></a>
+      <button class="icon-btn" id="vInfo" aria-label="Info (I)" title="Info (I)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg></button>
+      <button class="icon-btn" id="vDelete" aria-label="Delete" title="Delete"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg></button>
     </div>
     <aside class="viewer-info" id="vInfoPanel" hidden></aside>
   </div>
 
-  <div class="dropzone" id="dropzone" hidden><div>Drop photos to upload</div></div>
+  <div class="dropzone" id="dropzone" hidden><div><svg viewBox="0 0 24 24"><path d="M12 16V4M6 10l6-6 6 6M4 20h16"/></svg>Drop photos and videos to upload</div></div>
   <div class="uploads" id="uploads" hidden></div>
-  <div class="modal-back" id="modal" hidden><div class="modal" id="modalBody"></div></div>
-  <div class="toast" id="toast" hidden></div>
+  <div class="modal-back" id="modal" hidden><div class="modal" id="modalBody" role="dialog" aria-modal="true"></div></div>
+  <div class="toast" id="toast" hidden role="status"></div>
 
   <script type="module" src="/app.js"></script>
 </body>
