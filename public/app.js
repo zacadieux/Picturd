@@ -578,10 +578,12 @@ async function renderDuplicates() {
       ${drives && !others ? '<p class="muted small" style="margin:8px 0 0">The other copies are on drives, which are read-only here. Delete them on the drive if you don\'t need them.</p>' : ''}
     </section>`;
   };
-  const checking = d.checking ? `<div class="notice">${ICON.scan}<span>Checking older photos and videos for duplicates: ${d.checking.done.toLocaleString()} of ${d.checking.total.toLocaleString()}. This page updates as it goes.</span></div>` : '';
+  const removable = d.exact.removable + d.similar.removable;
+  const nothingToDelete = 'The extra copies in these sets are on drives or belong to someone else, so there is nothing of yours to move to the trash. Picturd never deletes files on a drive: remove them on the drive itself.';
+  const checking = (d.total && !removable ? `<div class="notice">${ICON.drive}<span>${esc(nothingToDelete)}</span></div>` : '') + (d.checking ? `<div class="notice">${ICON.scan}<span>Checking older photos and videos for duplicates: ${d.checking.done.toLocaleString()} of ${d.checking.total.toLocaleString()}. This page updates as it goes.</span></div>` : '');
   view.innerHTML = `<div id="dupes"><div class="page-head"><h1>Duplicates</h1>
       <div class="sub">${[d.exact.groups && `${plural(d.exact.groups, 'set')} of exact copies`, d.similar.groups && `${plural(d.similar.groups, 'set')} that look alike`].filter(Boolean).join(' · ')}</div>
-      <div class="actions">${d.exact.removable + d.similar.removable ? `<button class="btn primary" id="cleanEverything">${ICON.trash}Delete all duplicates (${plural(d.exact.removable + d.similar.removable, 'item')}, ${fmtSize(d.exact.bytes + d.similar.bytes)})</button>` : ''}${d.exact.removable && d.similar.removable ? `<button class="btn ghost" id="cleanAll">Exact copies only (${fmtSize(d.exact.bytes)})</button>` : ''}</div></div>
+      <div class="actions">${removable ? `<button class="btn primary" id="cleanEverything">${ICON.trash}Delete all duplicates (${plural(removable, 'item')}, ${fmtSize(d.exact.bytes + d.similar.bytes)})</button>` : d.total ? `<button class="btn" disabled title="${esc(nothingToDelete)}">${ICON.trash}Delete all duplicates</button>` : ''}${d.exact.removable && d.similar.removable ? `<button class="btn ghost" id="cleanAll">Exact copies only (${fmtSize(d.exact.bytes)})</button>` : ''}</div></div>
     ${checking}
     ${groups.length ? groups.map(card).join('') : `<div class="empty"><h2>No duplicates found</h2><p>Picturd compares everything in your library and on your drives: exact copies of the same file, and photos that look the same after resizing or re-saving.</p></div>`}
     ${d.total > groups.length ? `<p class="muted small">Showing the first ${groups.length} of ${d.total} sets. Clean these up to see more.</p>` : ''}
@@ -609,7 +611,7 @@ async function renderDuplicates() {
     ...groups.filter((g) => kinds.includes(g.kind)).flatMap((g) => g.photos.filter((p) => p.id !== g.keep && p.mine).map((p) => p.id)),
     ...(d.more || []).filter((g) => kinds.includes(g.kind)).flatMap((g) => g.removable),
   ];
-  const driveNote = d.drive_only ? ` ${plural(d.drive_only, 'set')} only on drives ${d.drive_only === 1 ? 'is' : 'are'} left alone: Picturd never deletes files on a drive.` : '';
+  const driveNote = d.drive_only ? ` ${plural(d.drive_only, 'set')} with nothing of yours to remove (copies on drives or someone else's) ${d.drive_only === 1 ? 'is' : 'are'} left alone: Picturd never deletes files on a drive.` : '';
   const all = $('#cleanAll');
   if (all) all.onclick = async () => {
     const ids = toTrash(['exact']);
