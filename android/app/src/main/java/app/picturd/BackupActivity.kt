@@ -186,7 +186,7 @@ class BackupActivity : AppCompatActivity() {
         lifecycleScope.launch {
             if (drives == null) {
                 note.text = "Loading drives…"
-                val r = withContext(Dispatchers.IO) { try { Result.success(Api.uploadDrives(prefs)) } catch (e: Exception) { Result.failure(e) } }
+                val r = withContext(Dispatchers.IO) { try { Result.success(Api.drives(prefs)) } catch (e: Exception) { Result.failure(e) } }
                 r.onSuccess { list ->
                     drives = list; drivesError = null
                     prefs.driveNames = prefs.driveNames + list.associate { it.id to it.name }
@@ -209,7 +209,8 @@ class BackupActivity : AppCompatActivity() {
             for ((name, count) in all) box.addView(folderRow(name, count, options, targets[name] ?: -1))
             note.text = when {
                 drives == null -> ""
-                drives!!.isEmpty() -> "No drive takes uploads yet. To save onto one, an admin turns on \"Allow uploads\" for it in Picturd's Settings > Drives (the drive must not be mounted read-only)."
+                drives!!.isEmpty() -> "You don't have any drives yet. An admin adds them in Picturd's Settings > Drives."
+                drives!!.none { it.uploads } -> "None of your drives takes uploads yet. Pick one to see how to switch it on. On a drive, photos go into \"Picturd uploads/${prefs.username}\" by month."
                 else -> "On a drive, photos go into \"Picturd uploads/${prefs.username}\" by month."
             }
         }
@@ -227,15 +228,22 @@ class BackupActivity : AppCompatActivity() {
         }
         row.addView(label, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         val spinner = Spinner(this)
-        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, options.map { it.name })
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, options.map { optionLabel(it) })
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
         spinner.adapter = adapter
         spinner.setSelection(options.indexOfFirst { it.id == current }.coerceAtLeast(0), false)
         spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                val chosen = options[position].id
+                val drive = options[position]
+                val chosen = drive.id
                 val now = prefs.folderTargets.toMutableMap()
                 if ((now[name] ?: -1L) == chosen) return
+                if (chosen > 0 && !drive.uploads) {
+                    // Can't back up there yet: put the menu back and explain (or offer to switch uploads on).
+                    spinner.setSelection(options.indexOfFirst { it.id == (now[name] ?: -1L) }.coerceAtLeast(0), false)
+                    driveNotReady(drive, name)
+                    return
+                }
                 if (chosen < 0) now.remove(name) else now[name] = chosen
                 prefs.folderTargets = now
                 if (now.isEmpty() && prefs.backupOn) { prefs.backupOn = false; enabled.isChecked = false }
@@ -245,5 +253,53 @@ class BackupActivity : AppCompatActivity() {
         }
         row.addView(spinner, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         return row
+    }
+
+    private fun optionLabel(d: Drive) = when {
+        d.id <= 0 || d.uploads -> d.name
+        d.writable == false -> "${d.name} (read-only)"
+        else -> "${d.name} (uploads off)"
+    }
+
+    /** The person picked a drive that doesn't take uploads yet. */
+    private fun driveNotReady(d: Drive, folder: String) {
+        val readOnly = d.writable == false
+        val msg = if (readOnly)
+            "\"${d.name}\" is mounted read-only, so Picturd can't save onto it. In Portainer, remove \":ro\" from that drive's volume in the stack and redeploy, then try again."
+        else
+            "\"${d.name}\" doesn't take uploads yet. An admin can switch on \"Allow uploads\" for it in Picturd's Settings > Drives. The drive also must not be mounted read-only."
+        val dlg = AlertDialog.Builder(this).setTitle("Can't back up to ${d.name} yet").setMessage(msg)
+        if (!readOnly) {
+            dlg.setPositiveButton("Turn on uploads") { _, _ ->
+                lifecycleScope.launch {
+                    val r = withContext(Dispatchers.IO) {
+                        try { Api.enableUploads(prefs, d.id); Result.success(Api.drives(prefs)) } catch (e: Exception) { Result.failure(e) }
+                    }
+                    r.onSuccess { list ->
+                        drives = list
+                        val now = list.firstOrNull { it.id == d.id }
+                        if (now?.uploads == true) {
+                            prefs.folderTargets = prefs.folderTargets + (folder to d.id)
+                            prefs.driveNames = prefs.driveNames + (d.id to d.name)
+                            settingsChanged()
+                            android.widget.Toast.makeText(this@BackupActivity, "$folder now backs up to ${d.name}", android.widget.Toast.LENGTH_SHORT).show()
+                        } else {
+                            AlertDialog.Builder(this@BackupActivity)
+                                .setMessage("Uploads are on, but \"${d.name}\" is mounted read-only, so Picturd still can't save onto it. In Portainer, remove \":ro\" from that drive's volume and redeploy.")
+                                .setPositiveButton("OK", null).show()
+                        }
+                        loadFolders()
+                    }
+                    r.onFailure { e ->
+                        val why = if (e is ApiException && e.code == 403) "Only an admin can switch on uploads. Ask the person who runs your Picturd server." else "Couldn't switch on uploads: ${e.message}"
+                        AlertDialog.Builder(this@BackupActivity).setMessage(why).setPositiveButton("OK", null).show()
+                    }
+                }
+            }
+            dlg.setNegativeButton("Cancel", null)
+        } else {
+            dlg.setPositiveButton("OK", null)
+        }
+        dlg.show()
     }
 }

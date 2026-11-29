@@ -17,7 +17,12 @@ import java.util.concurrent.TimeUnit
 
 class ApiException(val code: Int, message: String) : IOException(message)
 
-data class Drive(val id: Long, val name: String)
+/** A drive this person can see. uploads: the app can back up onto it right now. */
+data class Drive(
+    val id: Long, val name: String, val uploads: Boolean = true,
+    /** null on servers older than 0.11.4, which only say "uploads". */
+    val allowUploads: Boolean? = null, val writable: Boolean? = null,
+)
 
 /** The few Picturd server calls the app makes itself. The gallery is the server's own web page. */
 object Api {
@@ -75,12 +80,22 @@ object Api {
         }.start()
     }
 
-    /** Drives this person can save onto. */
-    fun uploadDrives(prefs: Prefs): List<Drive> {
+    /** Every drive this person can see, with whether it takes uploads. */
+    fun drives(prefs: Prefs): List<Drive> {
         val arr = call(authed(prefs, "/api/me/drives").build()).getJSONArray("drives")
-        return (0 until arr.length()).map { arr.getJSONObject(it) }
-            .filter { it.optBoolean("uploads") }
-            .map { Drive(it.getLong("id"), it.getString("name")) }
+        return (0 until arr.length()).map { arr.getJSONObject(it) }.map {
+            Drive(
+                it.getLong("id"), it.getString("name"), it.optBoolean("uploads"),
+                if (it.has("allow_uploads")) it.getBoolean("allow_uploads") else null,
+                if (it.has("writable")) it.getBoolean("writable") else null,
+            )
+        }
+    }
+
+    /** Admins only: switch on "Allow uploads" for a drive. */
+    fun enableUploads(prefs: Prefs, driveId: Long) {
+        val body = JSONObject().put("allow_uploads", true).toString().toRequestBody("application/json".toMediaTypeOrNull())
+        call(authed(prefs, "/api/drives/$driveId").patch(body).build())
     }
 
     /** Streams one file from the phone. Returns the server's status: added, duplicate, saved, unsupported or error. */
