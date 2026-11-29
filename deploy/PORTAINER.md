@@ -45,16 +45,17 @@ All of these are optional.
 
 ## Drives (scan existing folders and disks)
 
-Picturd can index folders that already hold photos and videos, such as a NAS share, a USB disk or an old backup. It reads them in place: nothing is copied or changed, and only thumbnails are stored in Picturd's volume.
+Picturd can index folders that already hold photos and videos, such as a NAS share, a USB disk or an old backup. It reads them in place: nothing is copied, existing files are never changed or deleted, and only thumbnails are stored in Picturd's volume.
 
-1. Picturd runs in Docker, so it only sees folders mounted into the container under `/drives`. The stack file mounts the host's `/mnt` (disks and NAS shares) and `/media` (USB drives) there, read-only, by default:
+1. Picturd runs in Docker, so it only sees folders mounted into the container under `/drives`. The stack file mounts the host's `/mnt` (disks and NAS shares) and `/media` (USB drives) there, writable, so drives can take uploads and phone backups:
    ```yaml
        volumes:
          - picturd-data:/data
-         - /mnt:/drives/mnt:ro
-         - /media:/drives/media:ro
-         # - /volume1/photo:/drives/photo:ro   # Synology, or any other folder
+         - /mnt:/drives/mnt
+         - /media:/drives/media
+         # - /volume1/photo:/drives/photo   # Synology, or any other folder
    ```
+   Add `:ro` to the end of a line (for example `- /mnt:/drives/mnt:ro`) if you want that folder read-only. Stacks made before 0.11.6 had `:ro` on both lines; remove it to let drives take uploads.
    If your photos live somewhere else, add a line for that folder, then click **Update the stack**. If you made the stack in the Web editor before version 0.4.2, add the two lines above yourself. A USB disk plugged in after the container started shows up after a restart of the stack.
 2. In Picturd, open **Settings → Drives** (the account menu has a shortcut under Admin).
 3. Click **Add drive** and browse to the folder (or type its path, like `/drives/mnt/nas/photos`). The window shows which folder will be added and how many photos are directly inside. Give it a name, choose how often to rescan (manual, every 15 minutes, hourly, every 6 hours, daily or weekly), and tick who can see it.
@@ -62,7 +63,7 @@ Picturd can index folders that already hold photos and videos, such as a NAS sha
 
 Each person sees the drives they've been given in their sidebar, timeline, search and albums. You can also change a person's drives from **Settings → Users**, using **Drive access**.
 
-Drive items are read-only in Picturd: people can view, download, favorite and add them to albums, but not delete or re-date them.
+Files already on a drive are never changed by Picturd: people can view, download, favorite and add them to albums, but not delete or re-date them.
 
 Rescans pick up new, changed and deleted files. If a drive is missing or empty when a scan runs, for example an unplugged USB disk, Picturd keeps its index instead of wiping it.
 
@@ -70,10 +71,9 @@ Rescans pick up new, changed and deleted files. If a drive is missing or empty w
 
 ### Uploading into a drive
 
-By default drives are mounted read-only (`:ro`), and Picturd never writes to them. To let people upload straight onto a drive:
+Drives are mounted writable, but Picturd only writes to a drive you allow. To let people upload (and back up their phones) straight onto a drive:
 
-1. In the stack, give that folder its own line without `:ro`, for example `- /mnt/nas/photos:/drives/photos`, and click **Update the stack**. Then add the drive using that path, `/drives/photos`. Leaving the broad `/mnt` and `/media` lines read-only keeps everything else protected.
-   If you had already added the same folder through the read-only line (as `/drives/mnt/nas/photos`), remove that drive first, or its photos show up twice.
+1. Make sure the drive's folder isn't mounted with `:ro`. With the default stack lines (`- /mnt:/drives/mnt` and `- /media:/drives/media`) there's nothing to do.
 2. In Picturd, open **Settings → Drives → Edit** on the drive and tick **Allow uploads to this drive**. If the folder is still read-only, the window says so.
 
 Now everyone who can see the drive gets a choice when they upload: **My library** (private, can be deleted later) or the drive. Files sent to the drive are saved in `Picturd uploads/<username>/<YYYY-MM>/` inside it, then indexed like the rest of the drive. Like other drive items they're read-only in Picturd, so delete them on the drive itself if needed.
@@ -121,7 +121,7 @@ node src/import.js --user <username> /import
 
 - **"failed to read dockerfile: open Dockerfile: no such file or directory"**: the stack is trying to build the image instead of pulling it. Use the stack file from this guide: in a Repository stack, set **Compose path** to `deploy/portainer-stack.yml`; in the Web editor, paste `deploy/portainer-stack.yml`, not a file with a `build:` line. Picturd before 0.11.2 had `build: .` in the root `docker-compose.yml`, which causes this error.
 - **A USB disk or NAS share mounted after the stack started doesn't show up**: restart the stack. If your host supports shared mounts (most Linux servers with systemd do), you can avoid this by adding `,rslave` to the line, for example `- /media:/drives/media:ro,rslave`. If the deploy then fails with "not a shared or slave mount", remove it again.
-- **"Mounted read-only" when allowing uploads into a drive**: that folder's line still ends in `:ro`. See *Uploading into a drive* above.
+- **"Mounted read-only" when allowing uploads into a drive**: that folder's line in the stack still ends in `:ro`. Remove `:ro` and click **Update the stack**. If the share itself is read-only on the NAS (for example an NFS or SMB mount with `ro` on the host), change it there too.
 - **Container shows as unhealthy**: open its logs in Portainer. Picturd prints why it stopped, for example a data folder it can't write to.
 
 - **`pull access denied` or `unauthorized` from ghcr.io**: the package is private. On GitHub, go to your profile, then **Packages**, then **picturd**, then **Package settings**. Set the visibility to **Public**. To keep it private instead, add a registry in Portainer (**Registries**, **Add registry**, **Custom**). Use URL `ghcr.io`, your GitHub username, and a personal access token with the `read:packages` scope.

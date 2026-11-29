@@ -1042,7 +1042,7 @@ async function renderDrives() {
           <div class="chips"><span class="muted small" style="margin-right:4px">Access:</span>${d.user_ids.length ? d.user_ids.map((id) => userById.get(id)).filter(Boolean).map((u) => `<span class="chip-user">${avatarHtml(u)}${esc(u.display_name)}</span>`).join('') : '<span class="muted small">Nobody yet</span>'}</div>
         </div>`;
       }).join('') || `<div class="card help-box"><h2>No drives yet</h2>
-        Mount a folder or disk into the container under <code>${esc(roots[0])}</code>, for example <code>/mnt/photos:${esc(roots[0])}/photos:ro</code> in your stack or compose file. Then click <b>Add drive</b>, pick the folder and choose who can see it.
+        Mount a folder or disk into the container under <code>${esc(roots[0])}</code>, for example <code>/mnt/photos:${esc(roots[0])}/photos</code> in your stack or compose file. Then click <b>Add drive</b>, pick the folder and choose who can see it.
         Picturd reads the files where they are, makes thumbnails, and rescans on a schedule to pick up new, changed and deleted files.</div>`}
     </div>`;
   inSettings('drives');
@@ -1070,7 +1070,7 @@ async function driveModal(d, users, roots) {
     <label class="field"><span>Albums</span><select name="auto_album">${AUTO_ALBUM_LABELS.map(([v, l]) => `<option value="${v}" ${(d?.auto_album || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <p class="hint" id="autoAlbumHint">${AUTO_ALBUM_HINTS[d?.auto_album || '']}</p>
     <label class="check-field" style="margin-bottom:4px"><input type="checkbox" name="allow_uploads" ${d?.allow_uploads ? 'checked' : ''}> Allow uploads to this drive</label>
-    <p class="hint" style="margin:0 0 14px 28px">${d && d.online && !d.writable ? `<span style="color:var(--danger)">This folder is mounted read-only, so uploads will fail.</span> In the stack, remove <code>:ro</code> from its line under <code>volumes:</code> and update the stack.` : 'People who can see the drive can upload into its "Picturd uploads" folder. The folder must not be mounted read-only (<code>:ro</code>).'}</p>
+    <p class="hint" style="margin:0 0 14px 28px">${d && d.online && !d.writable ? `<span style="color:var(--danger)">This folder is mounted read-only, so uploads will fail.</span> In the stack, remove <code>:ro</code> from its line under <code>volumes:</code> (for example <code>- /mnt:/drives/mnt</code>) and click <b>Update the stack</b>.` : 'People who can see the drive can upload into its "Picturd uploads" folder. The folder must not be mounted read-only (<code>:ro</code>).'}</p>
     <div class="field"><span>Who can see it</span></div>
     <div class="checks">${users.map((u) => `<label><input type="checkbox" name="user" value="${u.id}" ${d ? (d.user_ids.includes(u.id) ? 'checked' : '') : 'checked'}>${avatarHtml(u)}<span>${esc(u.display_name)} <small class="muted">@${esc(u.username)}</small></span></label>`).join('')}</div>
     ${d ? `<label class="check-field"><input type="checkbox" name="enabled" ${d.enabled ? 'checked' : ''}> Enabled (uncheck to hide it from everyone and stop scanning)</label>` : ''}
@@ -1114,9 +1114,9 @@ async function driveModal(d, users, roots) {
       <p>Picturd runs in Docker, so it can only see folders you mount into the container under <code>${esc(root)}</code>. In Portainer, open the Picturd stack, add your folders under <code>volumes:</code>, and click <b>Update the stack</b>:</p>
       <pre>volumes:
   - picturd-data:/data
-  - /mnt:${esc(root)}/mnt:ro          # disks and NAS shares
-  - /media:${esc(root)}/media:ro      # USB drives
-  # - /volume1/photo:${esc(root)}/photo:ro   (Synology)</pre>
+  - /mnt:${esc(root)}/mnt          # disks and NAS shares
+  - /media:${esc(root)}/media      # USB drives
+  # - /volume1/photo:${esc(root)}/photo   (Synology)</pre>
       <p class="muted small">The new stack file already includes the <code>/mnt</code> and <code>/media</code> lines. Then come back here and pick a folder.</p>
       <button type="button" class="btn" data-go="${esc(root)}">${ICON.scan}Check again</button></div>`;
   }
