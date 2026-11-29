@@ -119,7 +119,7 @@ class MainActivity : AppCompatActivity() {
         if (savedInstanceState != null) web.restoreState(savedInstanceState) else web.loadUrl(prefs.server + "/")
         Backup.schedule(this)
         // First time: go straight to backup setup.
-        if (savedInstanceState == null && prefs.driveId < 0) startActivity(Intent(this, BackupActivity::class.java))
+        if (savedInstanceState == null && !prefs.configured) startActivity(Intent(this, BackupActivity::class.java))
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

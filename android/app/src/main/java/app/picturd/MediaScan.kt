@@ -72,7 +72,7 @@ object MediaScan {
         context.contentResolver.query(FILES, cols, sel, args.toTypedArray(), "${MediaStore.MediaColumns.DATE_ADDED} ASC")?.use { c ->
             while (c.moveToNext()) {
                 val bucket = c.getString(6) ?: ""
-                if (folders.isNotEmpty() && bucket !in folders) continue
+                if (bucket !in folders) continue
                 val id = c.getLong(0)
                 val video = c.getInt(7) == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
                 var uri = ContentUris.withAppendedId(if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)

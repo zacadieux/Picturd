@@ -84,7 +84,7 @@ object Api {
     }
 
     /** Streams one file from the phone. Returns the server's status: added, duplicate, saved, unsupported or error. */
-    fun upload(prefs: Prefs, cr: ContentResolver, uri: Uri, name: String, mime: String?, lastModified: Long, onBytes: (Long) -> Unit): Pair<String, String?> {
+    fun upload(prefs: Prefs, driveId: Long, cr: ContentResolver, uri: Uri, name: String, mime: String?, lastModified: Long, onBytes: (Long) -> Unit): Pair<String, String?> {
         val file = object : RequestBody() {
             override fun contentType() = (mime ?: "application/octet-stream").toMediaTypeOrNull()
             override fun contentLength() = -1L // the stream's length can differ from what MediaStore says
@@ -105,7 +105,7 @@ object Api {
         val form = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("backup", "1")
             .addFormDataPart("lastModified", lastModified.toString())
-        if (prefs.driveId > 0) form.addFormDataPart("driveId", prefs.driveId.toString())
+        if (driveId > 0) form.addFormDataPart("driveId", driveId.toString())
         form.addFormDataPart("files", name, file)
         val j = call(authed(prefs, "/api/photos").post(form.build()).build())
         val r = j.getJSONArray("results").getJSONObject(0)

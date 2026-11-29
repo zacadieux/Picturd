@@ -13,6 +13,9 @@ import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.TextView
+import android.widget.Spinner
+import android.widget.ArrayAdapter
+import android.widget.AdapterView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -69,9 +72,9 @@ class BackupActivity : AppCompatActivity() {
         enabled = findViewById(R.id.enabled)
         enabled.isChecked = prefs.backupOn
         enabled.setOnCheckedChangeListener { b, on ->
-            if (on && prefs.driveId < 0) {
+            if (on && !prefs.configured) {
                 b.isChecked = false
-                status.text = "Choose where to save your photos first."
+                status.text = "Pick a drive for at least one folder first."
                 return@setOnCheckedChangeListener
             }
             prefs.backupOn = on
@@ -81,7 +84,7 @@ class BackupActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.now).setOnClickListener {
             when {
-                prefs.driveId < 0 -> status.text = "Choose where to save your photos first."
+                !prefs.configured -> status.text = "Pick a drive for at least one folder first."
                 !MediaScan.hasPermission(this) -> askPermissions.launch(MediaScan.permissionsToAsk())
                 else -> {
                     Backup.runNow(this)
@@ -116,7 +119,6 @@ class BackupActivity : AppCompatActivity() {
                 .show()
         }
 
-        loadTargets()
         // Keep the status line current while the screen is open.
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -152,7 +154,7 @@ class BackupActivity : AppCompatActivity() {
         val lines = mutableListOf<String>()
         if (Backup.lock.isLocked) lines += "Backing up now…"
         else if (!prefs.backupOn) lines += "Automatic backup is off."
-        pending?.let { if (it > 0) lines += "$it waiting to back up" else if (prefs.driveId >= 0) lines += "Everything chosen is backed up" }
+        pending?.let { if (it > 0) lines += "$it waiting to back up" else if (prefs.configured) lines += "Everything chosen is backed up" }
         if (prefs.lastRun > 0) lines += "Last run ${DateUtils.getRelativeTimeSpanString(prefs.lastRun)}: ${prefs.lastMessage}"
         drivesError?.let { lines += it }
         status.text = lines.joinToString("\n")
@@ -160,76 +162,88 @@ class BackupActivity : AppCompatActivity() {
 
     private fun countPending() {
         if (!MediaScan.hasPermission(this)) { pending = null; return }
-        val folders = prefs.folders; val videos = prefs.videos; val since = prefs.since; val target = Backup.target(prefs)
         lifecycleScope.launch {
-            pending = withContext(Dispatchers.IO) {
-                val done = BackupDb(this@BackupActivity).doneKeys(target)
-                MediaScan.items(this@BackupActivity, folders, videos, since).count { done[it.id] != "${it.size}:${it.modified}" }
-            }
+            pending = withContext(Dispatchers.IO) { Backup.pending(this@BackupActivity, prefs).size }
             showStatus()
         }
     }
 
-    /** "Save to": the person's own library, or a drive that allows uploads. */
-    private fun loadTargets() {
-        val group = findViewById<RadioGroup>(R.id.targets)
-        val note = findViewById<TextView>(R.id.targetsNote)
-        note.text = "Loading drives…"
-        lifecycleScope.launch {
-            val drives = withContext(Dispatchers.IO) { try { Result.success(Api.uploadDrives(prefs)) } catch (e: Exception) { Result.failure(e) } }
-            group.removeAllViews()
-            val options = mutableListOf(Drive(0, "My Picturd library"))
-            drives.onSuccess { options += it }
-            drives.onFailure { e -> drivesError = "Couldn't load drives: ${e.message}" }
-            // A drive that was chosen but can't be reached now stays listed.
-            if (prefs.driveId > 0 && options.none { it.id == prefs.driveId }) options += Drive(prefs.driveId, prefs.driveName.ifEmpty { "Drive ${prefs.driveId}" })
-            for (d in options) {
-                val rb = RadioButton(this@BackupActivity)
-                rb.id = View.generateViewId()
-                rb.text = if (d.id == 0L) d.name else "${d.name} (drive)"
-                rb.tag = d
-                group.addView(rb)
-                if (d.id == prefs.driveId) rb.isChecked = true
-            }
-            group.setOnCheckedChangeListener { g, id ->
-                val d = g.findViewById<RadioButton>(id)?.tag as? Drive ?: return@setOnCheckedChangeListener
-                prefs.driveId = d.id; prefs.driveName = d.name
-                settingsChanged()
-            }
-            note.text = when {
-                drives.isFailure -> ""
-                drives.getOrNull().isNullOrEmpty() -> "No drive takes uploads yet. To save onto one, an admin turns on \"Allow uploads\" for it in Picturd's Settings > Drives (the drive must not be mounted read-only)."
-                else -> "Photos saved to a drive go into \"Picturd uploads/${prefs.username}\" on it, by month."
-            }
-        }
-    }
+    /** Drives this person can save onto, loaded once per visit. */
+    private var drives: List<Drive>? = null
 
+    /**
+     * One row per phone folder, each with where it goes: not backed up, the person's own
+     * library, or a drive that allows uploads.
+     */
     private fun loadFolders() {
         val box = findViewById<LinearLayout>(R.id.folders)
+        val note = findViewById<TextView>(R.id.targetsNote)
         if (!MediaScan.hasPermission(this)) {
             box.removeAllViews()
             box.addView(TextView(this).apply { text = "Allow access to photos to choose folders." })
             return
         }
         lifecycleScope.launch {
-            val found = withContext(Dispatchers.IO) { MediaScan.folders(this@BackupActivity) }
-            box.removeAllViews()
-            val chosen = prefs.folders.toMutableSet()
-            // Folders chosen earlier that are empty now still show, so they can be unticked.
-            val all = found + chosen.filter { c -> found.none { it.first == c } }.map { it to 0 }
-            if (all.isEmpty()) box.addView(TextView(this@BackupActivity).apply { text = "No photos or videos on this phone yet." })
-            for ((name, count) in all) {
-                val cb = CheckBox(this@BackupActivity)
-                cb.text = "$name  ·  $count"
-                cb.isChecked = name in chosen
-                cb.setOnCheckedChangeListener { _, on ->
-                    val now = prefs.folders.toMutableSet()
-                    if (on) now += name else now -= name
-                    prefs.folders = now
-                    settingsChanged()
+            if (drives == null) {
+                note.text = "Loading drives…"
+                val r = withContext(Dispatchers.IO) { try { Result.success(Api.uploadDrives(prefs)) } catch (e: Exception) { Result.failure(e) } }
+                r.onSuccess { list ->
+                    drives = list; drivesError = null
+                    prefs.driveNames = prefs.driveNames + list.associate { it.id to it.name }
                 }
-                box.addView(cb)
+                r.onFailure { e -> drivesError = "Couldn't load drives: ${e.message}" }
+            }
+            val found = withContext(Dispatchers.IO) { MediaScan.folders(this@BackupActivity) }
+            val targets = prefs.folderTargets
+            // Choices: not backed up, my library, the drives, plus any chosen drive that's offline now.
+            val options = mutableListOf(Drive(-1, "Don't back up"), Drive(0, "My Picturd library"))
+            options += drives.orEmpty()
+            val names = prefs.driveNames
+            targets.values.filter { id -> id > 0 && options.none { it.id == id } }.toSet()
+                .forEach { id -> options += Drive(id, names[id] ?: "Drive $id") }
+
+            box.removeAllViews()
+            // Folders chosen earlier that are empty now still show, so they can be changed.
+            val all = found + targets.keys.filter { c -> found.none { it.first == c } }.map { it to 0 }
+            if (all.isEmpty()) box.addView(TextView(this@BackupActivity).apply { text = "No photos or videos on this phone yet." })
+            for ((name, count) in all) box.addView(folderRow(name, count, options, targets[name] ?: -1))
+            note.text = when {
+                drives == null -> ""
+                drives!!.isEmpty() -> "No drive takes uploads yet. To save onto one, an admin turns on \"Allow uploads\" for it in Picturd's Settings > Drives (the drive must not be mounted read-only)."
+                else -> "On a drive, photos go into \"Picturd uploads/${prefs.username}\" by month."
             }
         }
+    }
+
+    private fun folderRow(name: String, count: Int, options: List<Drive>, current: Long): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            minimumHeight = (48 * resources.displayMetrics.density).toInt()
+        }
+        val label = TextView(this).apply {
+            text = "$name  ·  $count"
+            textSize = 15f
+        }
+        row.addView(label, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val spinner = Spinner(this)
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, options.map { it.name })
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        spinner.adapter = adapter
+        spinner.setSelection(options.indexOfFirst { it.id == current }.coerceAtLeast(0), false)
+        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val chosen = options[position].id
+                val now = prefs.folderTargets.toMutableMap()
+                if ((now[name] ?: -1L) == chosen) return
+                if (chosen < 0) now.remove(name) else now[name] = chosen
+                prefs.folderTargets = now
+                if (now.isEmpty() && prefs.backupOn) { prefs.backupOn = false; enabled.isChecked = false }
+                settingsChanged()
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        row.addView(spinner, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        return row
     }
 }

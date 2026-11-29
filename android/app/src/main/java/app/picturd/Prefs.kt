@@ -2,6 +2,7 @@ package app.picturd
 
 import android.content.Context
 import android.content.SharedPreferences
+import org.json.JSONObject
 
 /** Everything the app remembers: the server, the sign-in token and the backup settings. */
 class Prefs(context: Context) {
@@ -21,17 +22,31 @@ class Prefs(context: Context) {
     var backupOn: Boolean
         get() = p.getBoolean("backup_on", false)
         set(v) = p.edit().putBoolean("backup_on", v).apply()
-    /** Drive id to back up onto. 0 means the person's own library. */
-    var driveId: Long
-        get() = p.getLong("drive_id", -1)
-        set(v) = p.edit().putLong("drive_id", v).apply()
-    var driveName: String
-        get() = p.getString("drive_name", "") ?: ""
-        set(v) = p.edit().putString("drive_name", v).apply()
-    /** Phone folders (MediaStore buckets) to back up. */
-    var folders: Set<String>
-        get() = p.getStringSet("folders", null) ?: setOf("Camera")
-        set(v) = p.edit().putStringSet("folders", v).apply()
+    /**
+     * Where each phone folder (MediaStore bucket) backs up: folder name -> drive id, or 0 for the
+     * person's own library. Folders not listed aren't backed up.
+     */
+    var folderTargets: Map<String, Long>
+        get() {
+            val raw = p.getString("folder_targets", null)
+            if (raw == null) {
+                // Before per-folder drives: one drive for every chosen folder.
+                val old = p.getLong("drive_id", -1)
+                if (old < 0) return emptyMap()
+                return (p.getStringSet("folders", null) ?: setOf("Camera")).associateWith { old }
+            }
+            val j = JSONObject(raw)
+            return j.keys().asSequence().associateWith { j.getLong(it) }
+        }
+        set(v) = p.edit().putString("folder_targets", JSONObject(v as Map<*, *>).toString()).apply()
+    /** Drive names seen last time, so a drive that's offline still shows by name. */
+    var driveNames: Map<Long, String>
+        get() {
+            val j = JSONObject(p.getString("drive_names", "{}") ?: "{}")
+            return j.keys().asSequence().associate { it.toLong() to j.getString(it) }
+        }
+        set(v) = p.edit().putString("drive_names", JSONObject(v.mapKeys { it.key.toString() } as Map<*, *>).toString()).apply()
+    val configured get() = folderTargets.isNotEmpty()
     var videos: Boolean
         get() = p.getBoolean("videos", true)
         set(v) = p.edit().putBoolean("videos", v).apply()

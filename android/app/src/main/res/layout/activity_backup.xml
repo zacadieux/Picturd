@@ -47,20 +47,21 @@
                     android:visibility="gone" />
             </LinearLayout>
 
-            <TextView style="@style/PicturdSection" android:text="Save to" />
-            <RadioGroup
-                android:id="@+id/targets"
-                android:layout_width="match_parent" android:layout_height="wrap_content" />
+            <TextView style="@style/PicturdSection" android:text="Phone folders and where they go" />
             <TextView
-                android:id="@+id/targetsNote"
                 android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginBottom="4dp"
+                android:text="Pick a drive for each folder you want backed up, for example Camera to one drive and WhatsApp to another."
                 android:textAppearance="?attr/textAppearanceBodySmall" />
-
-            <TextView style="@style/PicturdSection" android:text="Phone folders" />
             <LinearLayout
                 android:id="@+id/folders"
                 android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:orientation="vertical" />
+            <TextView
+                android:id="@+id/targetsNote"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:textAppearance="?attr/textAppearanceBodySmall" />
 
             <TextView style="@style/PicturdSection" android:text="What to back up" />
             <RadioGroup

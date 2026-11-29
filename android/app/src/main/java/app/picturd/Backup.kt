@@ -56,7 +56,7 @@ object Backup {
     fun schedule(context: Context, settingsChanged: Boolean = false) {
         val prefs = Prefs(context)
         val wm = WorkManager.getInstance(context)
-        if (!prefs.backupOn || !prefs.signedIn || prefs.driveId < 0) {
+        if (!prefs.backupOn || !prefs.signedIn || !prefs.configured) {
             wm.cancelUniqueWork(PERIODIC); wm.cancelUniqueWork(ON_NEW_MEDIA)
             return
         }
@@ -98,7 +98,18 @@ object Backup {
         listOf(PERIODIC, ON_NEW_MEDIA, NOW).forEach { wm.cancelUniqueWork(it) }
     }
 
-    fun target(prefs: Prefs) = if (prefs.driveId > 0) "drive:${prefs.driveId}" else "library"
+    fun target(driveId: Long) = if (driveId > 0) "drive:$driveId" else "library"
+
+    /** The items still to back up, each with the drive its folder goes to. */
+    fun pending(context: Context, prefs: Prefs): List<Pair<MediaItem, Long>> {
+        val targets = prefs.folderTargets
+        if (targets.isEmpty()) return emptyList()
+        val db = BackupDb(context)
+        val done = targets.values.toSet().associateWith { db.doneKeys(target(it)) }
+        return MediaScan.items(context, targets.keys, prefs.videos, prefs.since)
+            .map { it to targets.getValue(it.bucket) }
+            .filter { (item, drive) -> done.getValue(drive)[item.id] != "${item.size}:${item.modified}" }
+    }
 
     /** Only one backup at a time, whichever trigger started it. */
     val lock = Mutex()
@@ -145,7 +156,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
     override suspend fun doWork(): Result {
         // The new-photo watcher fires once; queue the next one to wait for the next photo.
         if (Backup.NEW_MEDIA_TAG in tags) Backup.watchForNewMedia(applicationContext, ExistingWorkPolicy.APPEND_OR_REPLACE)
-        if (!prefs.backupOn || !prefs.signedIn || prefs.driveId < 0) return Result.success()
+        if (!prefs.backupOn || !prefs.signedIn || !prefs.configured) return Result.success()
         if (!MediaScan.hasPermission(applicationContext)) {
             finish("Picturd can't see your photos. Open Phone backup to allow it.")
             return Result.success()
@@ -165,10 +176,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
 
     private suspend fun run(): Result {
         val db = BackupDb(applicationContext)
-        val target = Backup.target(prefs)
-        val done = db.doneKeys(target)
-        val todo = MediaScan.items(applicationContext, prefs.folders, prefs.videos, prefs.since)
-            .filter { done[it.id] != "${it.size}:${it.modified}" }
+        val todo = Backup.pending(applicationContext, prefs)
         if (todo.isEmpty()) {
             finish("Up to date")
             return Result.success()
@@ -178,12 +186,16 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         try { setForeground(foreground(progress("Starting", 0, todo.size))) } catch (e: Exception) { }
 
         var added = 0; var skipped = 0; var failed = 0
-        for ((i, item) in todo.withIndex()) {
+        val blocked = mutableSetOf<Long>()
+        for ((i, pair) in todo.withIndex()) {
+            val (item, driveId) = pair
+            if (driveId in blocked) { failed++; continue }
+            val target = Backup.target(driveId)
             if (isStopped) break
             val label = item.name
             try { setForeground(foreground(progress(label, i, todo.size))) } catch (e: Exception) { }
             try {
-                val (status, error) = Api.upload(prefs, applicationContext.contentResolver, item.uri, item.name, item.mime, item.takenMs) { }
+                val (status, error) = Api.upload(prefs, driveId, applicationContext.contentResolver, item.uri, item.name, item.mime, item.takenMs) { }
                 when (status) {
                     "added", "duplicate", "saved" -> { db.markDone(target, item, status); added++ }
                     // The private library can't take some types (like HEIC); a drive keeps them.
@@ -198,10 +210,11 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                         problem("You were signed out of Picturd. Open the app and sign in again to keep backing up.")
                         return Result.success()
                     }
+                    // That drive won't take uploads (switched off, or read-only): skip its folders, keep the others going.
                     403 -> {
-                        finish(e.message ?: "The server refused the upload")
-                        problem(e.message ?: "The server refused the upload")
-                        return Result.success()
+                        blocked += driveId; failed++
+                        prefs.lastMessage = e.message ?: "The server refused the upload"
+                        problem(prefs.lastMessage)
                     }
                     413 -> { failed++; prefs.lastMessage = "$label is too big for the server" }
                     else -> { failed++; prefs.lastMessage = "$label: ${e.message}" }
