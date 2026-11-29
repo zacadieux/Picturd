@@ -25,14 +25,15 @@ services:
       # - /srv/picturd:/data
       # Drives: folders Picturd indexes in place. Picturd only sees what's mounted under /drives.
       # These two make the host's disks, NAS shares and USB drives browsable when you add a drive
-      # (Settings > Drives > Add drive). Picturd never writes to read-only (:ro) folders.
-      # To allow uploads into one drive, mount just that folder without :ro (see PORTAINER.md).
-      - /mnt:/drives/mnt:ro
-      - /media:/drives/media:ro
+      # (Settings > Drives > Add drive). They're writable, so drives can take uploads and phone
+      # backups once you tick "Allow uploads" on a drive. Picturd only ever adds files to a drive's
+      # "Picturd uploads" folder; it never deletes or changes files on a drive.
+      # Add :ro to the end of a line to make it read-only.
+      - /mnt:/drives/mnt
+      - /media:/drives/media
       # Add more as needed, for example:
-      # - /volume1/photo:/drives/photo:ro          # Synology
-      # - /srv/photos:/drives/photos:ro
-      # - /mnt/nas/photos:/drives/photos          # writable: lets people upload into this drive
+      # - /volume1/photo:/drives/photo             # Synology
+      # - /srv/photos:/drives/photos:ro            # read-only
       # Optional, read-only folder of existing photos to copy into one person's library:
       # - /path/to/your/photos:/import:ro
 

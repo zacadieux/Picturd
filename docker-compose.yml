@@ -27,10 +27,12 @@ services:
       - ./data:/data
       # Drives: folders Picturd indexes in place. Picturd only sees what's mounted under /drives.
       # These make the host's disks, NAS shares and USB drives browsable when you add a drive
-      # (Settings > Drives > Add drive). To allow uploads into a drive, mount that folder without :ro.
-      - /mnt:/drives/mnt:ro
-      - /media:/drives/media:ro
-      # - /volume1/photo:/drives/photo:ro   # Synology
+      # (Settings > Drives > Add drive). They're writable so drives can take uploads and phone backups
+      # (tick "Allow uploads" on a drive). Picturd never deletes or changes files on a drive.
+      # Add :ro to a line to make it read-only.
+      - /mnt:/drives/mnt
+      - /media:/drives/media
+      # - /volume1/photo:/drives/photo   # Synology
       # Optional: a folder of existing photos/videos to bulk-import (read-only).
       #   docker compose exec picturd node src/import.js --user <username> /import
       - "${PICTURD_IMPORT_DIR:-./import}:/import:ro"
