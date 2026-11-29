@@ -45,7 +45,7 @@ All of these are optional.
 
 ## Drives (scan existing folders and disks)
 
-Picturd can index folders that already hold photos and videos, such as a NAS share, a USB disk or an old backup. It reads them in place: nothing is copied, existing files are never changed or deleted, and only thumbnails are stored in Picturd's volume.
+Picturd can index folders that already hold photos and videos, such as a NAS share, a USB disk or an old backup. It reads them in place: nothing is copied, existing files are only deleted when an admin deletes them (see below), and only thumbnails are stored in Picturd's volume.
 
 1. Picturd runs in Docker, so it only sees folders mounted into the container under `/drives`. The stack file mounts the host's `/mnt` (disks and NAS shares) and `/media` (USB drives) there, writable, so drives can take uploads and phone backups:
    ```yaml
@@ -63,7 +63,9 @@ Picturd can index folders that already hold photos and videos, such as a NAS sha
 
 Each person sees the drives they've been given in their sidebar, timeline, search and albums. You can also change a person's drives from **Settings → Users**, using **Drive access**.
 
-Files already on a drive are never changed by Picturd: people can view, download, favorite and add them to albums, but not delete or re-date them.
+People can view, download, favorite and add drive items to albums, but not re-date them.
+
+**Deleting drive files (admins only).** An admin can delete photos and videos on a drive the same way as their own: select them, or open one and press Delete. They go to the admin's **Trash** first and disappear for everyone, and the file stays on the drive so it can be restored for 30 days (`TRASH_DAYS`). When the trash is emptied, or after those days, the file is deleted from the drive itself. This needs the drive mounted without `:ro`. Other people can't delete drive files.
 
 Rescans pick up new, changed and deleted files. If a drive is missing or empty when a scan runs, for example an unplugged USB disk, Picturd keeps its index instead of wiping it.
 

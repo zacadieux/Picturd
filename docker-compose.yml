@@ -28,7 +28,7 @@ services:
       # Drives: folders Picturd indexes in place. Picturd only sees what's mounted under /drives.
       # These make the host's disks, NAS shares and USB drives browsable when you add a drive
       # (Settings > Drives > Add drive). They're writable so drives can take uploads and phone backups
-      # (tick "Allow uploads" on a drive). Picturd never deletes or changes files on a drive.
+      # (tick "Allow uploads" on a drive). Only admins can delete drive files.
       # Add :ro to a line to make it read-only.
       - /mnt:/drives/mnt
       - /media:/drives/media
