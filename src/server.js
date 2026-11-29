@@ -218,7 +218,11 @@ app.get('/api/me/drives', (req, res) => {
   const rows = db.prepare(`SELECT s.id, s.name, s.path, s.allow_uploads, (SELECT COUNT(*) FROM photos WHERE source_id = s.id) AS count
     FROM sources s WHERE s.id IN (${ACCESSIBLE_SOURCES}) ORDER BY s.name`).all(req.user.id);
   // uploads: this person can save new files onto the drive (switched on by an admin, and the folder is writable).
-  res.json({ drives: rows.map(({ path: p, allow_uploads, ...d }) => ({ ...d, uploads: !!allow_uploads && writable(p) })) });
+  // allow_uploads and writable say which part is missing, so the phone app can explain (or, for an admin, switch uploads on).
+  res.json({ drives: rows.map(({ path: p, allow_uploads, ...d }) => {
+    const w = writable(p);
+    return { ...d, uploads: !!allow_uploads && w, allow_uploads: !!allow_uploads, writable: w };
+  }) });
 });
 app.get('/api/drives', auth.requireAdmin, (req, res) => {
   res.json({ roots: drives.ROOTS, drives: db.prepare('SELECT * FROM sources ORDER BY name').all().map(driveInfo) });

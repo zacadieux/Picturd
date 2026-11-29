@@ -282,7 +282,9 @@ test('uploads can be saved onto a drive that allows them', async () => {
   };
   // Not allowed until an admin switches it on.
   assert.strictEqual((await sam.call('POST', '/api/photos', form(d.id))).status, 403);
-  assert.strictEqual((await sam.get('/api/me/drives')).drives.find((x) => x.id === d.id).uploads, false);
+  const before = (await sam.get('/api/me/drives')).drives.find((x) => x.id === d.id);
+  assert.strictEqual(before.uploads, false);
+  assert.strictEqual(before.allow_uploads, false); assert.strictEqual(before.writable, true, 'says why: switched off, not read-only');
   await admin.call('PATCH', `/api/drives/${d.id}`, { allow_uploads: true });
   assert.strictEqual((await sam.get('/api/me/drives')).drives.find((x) => x.id === d.id).uploads, true);
   assert.strictEqual((await kim.call('POST', '/api/photos', form(d.id))).status, 403, 'no access to the drive');
