@@ -214,15 +214,28 @@ const cleanAutoAlbum = (v) => (drives.AUTO_ALBUM_MODES.includes(v) ? v : null);
 const INTERVALS = [0, 15, 60, 360, 1440, 10080];
 const cleanInterval = (v, dflt) => (INTERVALS.includes(+v) ? +v : dflt);
 
-app.get('/api/me/drives', (req, res) => {
-  const rows = db.prepare(`SELECT s.id, s.name, s.path, s.allow_uploads, (SELECT COUNT(*) FROM photos WHERE source_id = s.id) AS count
-    FROM sources s WHERE s.id IN (${ACCESSIBLE_SOURCES}) ORDER BY s.name`).all(req.user.id);
+// The drives this person can see. For an admin, also the enabled drives they haven't given themselves
+// access to (access: false), so the phone app can offer to set one up for backups.
+function meDrive({ path: p, allow_uploads, access, ...d }) {
+  const w = writable(p);
   // uploads: this person can save new files onto the drive (switched on by an admin, and the folder is writable).
-  // allow_uploads and writable say which part is missing, so the phone app can explain (or, for an admin, switch uploads on).
-  res.json({ drives: rows.map(({ path: p, allow_uploads, ...d }) => {
-    const w = writable(p);
-    return { ...d, uploads: !!allow_uploads && w, allow_uploads: !!allow_uploads, writable: w };
-  }) });
+  // allow_uploads and writable say which part is missing, so the phone app can explain (or, for an admin, fix it).
+  return { ...d, access: !!access, uploads: !!access && !!allow_uploads && w, allow_uploads: !!allow_uploads, writable: w };
+}
+app.get('/api/me/drives', (req, res) => {
+  const rows = db.prepare(`SELECT s.id, s.name, s.path, s.allow_uploads, (SELECT COUNT(*) FROM photos WHERE source_id = s.id) AS count,
+    s.id IN (${ACCESSIBLE_SOURCES}) AS access
+    FROM sources s WHERE s.id IN (${ACCESSIBLE_SOURCES}) OR (? AND s.enabled = 1) ORDER BY s.name`).all(req.user.id, req.user.id, req.user.is_admin ? 1 : 0);
+  res.json({ drives: rows.map(meDrive) });
+});
+// Admins, from the phone app: make a drive ready for backups (give yourself access and allow uploads).
+app.post('/api/drives/:id/use-for-backup', auth.requireAdmin, (req, res) => {
+  const src = db.prepare('SELECT * FROM sources WHERE id = ?').get(+req.params.id);
+  if (!src) return res.status(404).json({ error: 'Not found' });
+  db.prepare('INSERT OR IGNORE INTO source_access (source_id, user_id) VALUES (?, ?)').run(src.id, req.user.id);
+  db.prepare('UPDATE sources SET allow_uploads = 1 WHERE id = ?').run(src.id);
+  try { drives.syncAutoAlbums(src.id); } catch {}
+  res.json(meDrive({ ...db.prepare('SELECT * FROM sources WHERE id = ?').get(src.id), access: 1 }));
 });
 app.get('/api/drives', auth.requireAdmin, (req, res) => {
   res.json({ roots: drives.ROOTS, drives: db.prepare('SELECT * FROM sources ORDER BY name').all().map(driveInfo) });

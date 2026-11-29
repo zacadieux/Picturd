@@ -208,8 +208,8 @@ class BackupActivity : AppCompatActivity() {
             if (all.isEmpty()) box.addView(TextView(this@BackupActivity).apply { text = "No photos or videos on this phone yet." })
             for ((name, count) in all) box.addView(folderRow(name, count, options, targets[name] ?: -1))
             note.text = when {
-                drives == null -> ""
-                drives!!.isEmpty() -> "You don't have any drives yet. An admin adds them in Picturd's Settings > Drives."
+                drives == null -> drivesError ?: ""
+                drives!!.isEmpty() -> "No drives show for your account. A drive only shows here once your account has access to it: in Picturd's Settings > Drives, edit the drive and tick your name under who can see it. Updating the server to the newest version lets admins set drives up from here."
                 drives!!.none { it.uploads } -> "None of your drives takes uploads yet. Pick one to see how to switch it on. On a drive, photos go into \"Picturd uploads/${prefs.username}\" by month."
                 else -> "On a drive, photos go into \"Picturd uploads/${prefs.username}\" by month."
             }
@@ -258,6 +258,7 @@ class BackupActivity : AppCompatActivity() {
     private fun optionLabel(d: Drive) = when {
         d.id <= 0 || d.uploads -> d.name
         d.writable == false -> "${d.name} (read-only)"
+        d.access == false -> "${d.name} (not set up)"
         else -> "${d.name} (uploads off)"
     }
 
@@ -266,11 +267,13 @@ class BackupActivity : AppCompatActivity() {
         val readOnly = d.writable == false
         val msg = if (readOnly)
             "\"${d.name}\" is mounted read-only, so Picturd can't save onto it. In Portainer, remove \":ro\" from that drive's volume in the stack and redeploy, then try again."
+        else if (d.access == false)
+            "You haven't given your own account access to \"${d.name}\" yet, and backups need that and \"Allow uploads\". Set it up now?"
         else
             "\"${d.name}\" doesn't take uploads yet. An admin can switch on \"Allow uploads\" for it in Picturd's Settings > Drives. The drive also must not be mounted read-only."
         val dlg = AlertDialog.Builder(this).setTitle("Can't back up to ${d.name} yet").setMessage(msg)
         if (!readOnly) {
-            dlg.setPositiveButton("Turn on uploads") { _, _ ->
+            dlg.setPositiveButton(if (d.access == false) "Set up" else "Turn on uploads") { _, _ ->
                 lifecycleScope.launch {
                     val r = withContext(Dispatchers.IO) {
                         try { Api.enableUploads(prefs, d.id); Result.success(Api.drives(prefs)) } catch (e: Exception) { Result.failure(e) }

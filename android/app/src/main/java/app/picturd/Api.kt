@@ -22,6 +22,8 @@ data class Drive(
     val id: Long, val name: String, val uploads: Boolean = true,
     /** null on servers older than 0.11.4, which only say "uploads". */
     val allowUploads: Boolean? = null, val writable: Boolean? = null,
+    /** false: an admin's drive they haven't given themselves access to (servers 0.11.5+). */
+    val access: Boolean? = null,
 )
 
 /** The few Picturd server calls the app makes itself. The gallery is the server's own web page. */
@@ -88,14 +90,21 @@ object Api {
                 it.getLong("id"), it.getString("name"), it.optBoolean("uploads"),
                 if (it.has("allow_uploads")) it.getBoolean("allow_uploads") else null,
                 if (it.has("writable")) it.getBoolean("writable") else null,
+                if (it.has("access")) it.getBoolean("access") else null,
             )
         }
     }
 
-    /** Admins only: switch on "Allow uploads" for a drive. */
+    /** Admins only: give yourself access to a drive and switch on "Allow uploads" for it. */
     fun enableUploads(prefs: Prefs, driveId: Long) {
-        val body = JSONObject().put("allow_uploads", true).toString().toRequestBody("application/json".toMediaTypeOrNull())
-        call(authed(prefs, "/api/drives/$driveId").patch(body).build())
+        try {
+            call(authed(prefs, "/api/drives/$driveId/use-for-backup").post(ByteArray(0).toRequestBody()).build())
+        } catch (e: ApiException) {
+            if (e.code != 404) throw e
+            // Servers before 0.11.5: only the switch.
+            val body = JSONObject().put("allow_uploads", true).toString().toRequestBody("application/json".toMediaTypeOrNull())
+            call(authed(prefs, "/api/drives/$driveId").patch(body).build())
+        }
     }
 
     /** Streams one file from the phone. Returns the server's status: added, duplicate, saved, unsupported or error. */

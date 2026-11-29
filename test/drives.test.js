@@ -433,3 +433,18 @@ test('duplicates: exact copies across library and drives, look-alikes, keep sugg
   assert.equal((await sam.get('/api/duplicates')).groups.some((g) => g.key === exact.key), false);
   await admin.call('DELETE', `/api/drives/${d.id}`);
 });
+
+test('an admin sees drives they have no access to yet, and can set one up for phone backups', async () => {
+  fs.mkdirSync(path.join(ROOT, 'backups'), { recursive: true });
+  const d = await admin.post('/api/drives', { name: 'Backups', path: path.join(ROOT, 'backups'), user_ids: [], scan_interval_min: 0 });
+  await waitForScan(admin, d.id);
+  const mine = (await admin.get('/api/me/drives')).drives.find((x) => x.id === d.id);
+  assert.deepStrictEqual([mine.access, mine.uploads, mine.allow_uploads], [false, false, false]);
+  assert.strictEqual((await sam.get('/api/me/drives')).drives.some((x) => x.id === d.id), false, 'not shown to others');
+  assert.strictEqual((await sam.call('POST', `/api/drives/${d.id}/use-for-backup`)).status, 403);
+  const r = await admin.call('POST', `/api/drives/${d.id}/use-for-backup`);
+  assert.strictEqual(r.status, 200);
+  assert.deepStrictEqual([r.body.access, r.body.uploads], [true, true]);
+  assert.strictEqual((await admin.get('/api/me/drives')).drives.find((x) => x.id === d.id).uploads, true);
+  await admin.call('DELETE', `/api/drives/${d.id}`);
+});
