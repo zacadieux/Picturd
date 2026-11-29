@@ -16,7 +16,7 @@ const db = new Database(path.join(DATA_DIR, 'picturd.db'));
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 
 const PHOTOS_TABLE = `
 CREATE TABLE photos (
@@ -238,6 +238,14 @@ if (db.pragma('user_version', { simple: true }) < 8) {
       ALTER TABLE album_photos ADD COLUMN added_by INTEGER REFERENCES users(id) ON DELETE CASCADE;  -- NULL = the album's owner
     `);
     db.pragma('user_version = 8');
+  })();
+}
+// v8 -> v9: who moved an item to the trash. Admins can trash files on drives (user_id is NULL
+// for those), so the trash shows what you deleted, not only what you uploaded.
+if (db.pragma('user_version', { simple: true }) < 9) {
+  db.transaction(() => {
+    db.exec('ALTER TABLE photos ADD COLUMN deleted_by INTEGER');
+    db.pragma('user_version = 9');
   })();
 }
 // The timeline mixes uploads and drives, so it pages through all photos by date. Without this

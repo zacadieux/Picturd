@@ -448,3 +448,40 @@ test('an admin sees drives they have no access to yet, and can set one up for ph
   assert.strictEqual((await admin.get('/api/me/drives')).drives.find((x) => x.id === d.id).uploads, true);
   await admin.call('DELETE', `/api/drives/${d.id}`);
 });
+
+test('an admin can delete drive files: trash first, restore, then deleted from the drive', async () => {
+  const dir = path.join(ROOT, 'admin-del');
+  await jpeg(path.join(dir, 'a.jpg'), '2021:05:01 10:00:00'); await jpeg(path.join(dir, 'b.jpg'), '2021:05:02 10:00:00', '#a84');
+  const me = await admin.get('/api/me');
+  const d = await admin.post('/api/drives', { name: 'Deletable', path: dir, user_ids: [me.id, samId], scan_interval_min: 0 });
+  await waitForScan(admin, d.id);
+  const items = (await admin.get(`/api/photos?source=${d.id}`)).photos;
+  assert.equal(items.length, 2);
+  assert.equal(items[0].drive_writable, true);
+  const a = items.find((p) => p.original_name === 'a.jpg'), b = items.find((p) => p.original_name === 'b.jpg');
+
+  // Not for other users.
+  assert.equal((await sam.call('DELETE', `/api/photos/${a.id}`)).status, 403);
+  assert.equal((await sam.post('/api/photos/bulk', { ids: [a.id], action: 'delete' })).count, 0);
+
+  // Trash: hidden for everyone, file still there, in the admin's trash, restorable.
+  assert.equal((await admin.post('/api/photos/bulk', { ids: [a.id, b.id], action: 'delete' })).count, 2);
+  assert.equal((await sam.get(`/api/photos?source=${d.id}`)).photos.length, 0);
+  assert.ok(fs.existsSync(path.join(dir, 'a.jpg')));
+  assert.deepEqual((await admin.get('/api/photos?trash=1')).photos.map((p) => p.id).sort(), [a.id, b.id].sort());
+  assert.equal((await admin.get('/api/me')).stats.trash >= 2, true);
+  assert.equal((await sam.post('/api/photos/bulk', { ids: [a.id], action: 'restore' })).count, 0, "only the person who deleted it can restore");
+  assert.equal((await admin.post('/api/photos/bulk', { ids: [b.id], action: 'restore' })).count, 1);
+
+  // A rescan while it's in the trash leaves it there.
+  await admin.post(`/api/drives/${d.id}/scan`); await waitForScan(admin, d.id);
+  assert.equal((await sam.get(`/api/photos?source=${d.id}`)).photos.length, 1);
+
+  // Delete forever removes the file from the drive; the rescan doesn't bring it back.
+  assert.equal((await admin.call('DELETE', `/api/photos/${a.id}`)).body.purged, true);
+  assert.equal(fs.existsSync(path.join(dir, 'a.jpg')), false);
+  assert.ok(fs.existsSync(path.join(dir, 'b.jpg')));
+  await admin.post(`/api/drives/${d.id}/scan`); await waitForScan(admin, d.id);
+  assert.deepEqual((await admin.get(`/api/photos?source=${d.id}`)).photos.map((p) => p.original_name), ['b.jpg']);
+  await admin.call('DELETE', `/api/drives/${d.id}`);
+});

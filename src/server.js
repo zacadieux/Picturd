@@ -102,7 +102,7 @@ function userStats(uid) {
   const own = db.prepare(`SELECT COUNT(*) FILTER (WHERE media_type = 'image') AS photos, COUNT(*) FILTER (WHERE media_type = 'video') AS videos,
     IFNULL(SUM(size), 0) AS bytes, (SELECT COUNT(*) FROM albums WHERE user_id = ?) AS albums FROM photos WHERE user_id = ? AND deleted_at IS NULL`).get(uid, uid);
   const drive = db.prepare(`SELECT COUNT(*) AS n FROM photos WHERE source_id IN (${ACCESSIBLE_SOURCES})`).get(uid);
-  const trash = db.prepare('SELECT COUNT(*) AS n, IFNULL(SUM(size), 0) AS bytes FROM photos WHERE user_id = ? AND deleted_at IS NOT NULL').get(uid);
+  const trash = db.prepare(`SELECT COUNT(*) AS n, IFNULL(SUM(size), 0) AS bytes FROM photos p WHERE ${MY_TRASH}`).get(uid, uid);
   return { ...own, drive_items: drive.n, trash: trash.n, trash_bytes: trash.bytes };
 }
 app.get('/api/me', (req, res) => res.json({ ...auth.publicUser(req.user), stats: userStats(req.user.id) }));
@@ -195,6 +195,16 @@ app.delete('/api/users/:id', auth.requireAdmin, (req, res) => {
 // Admins add folders (mounted drives) that Picturd indexes in place, and choose who can see each one.
 // Can Picturd write into this folder? Drives mounted with :ro can't take uploads.
 const writable = (dir) => { try { fs.accessSync(dir, fs.constants.W_OK); return true; } catch { return false; } };
+// Per drive, remembered for 30 seconds: photo listings ask this for every drive item.
+const writableCache = new Map();
+function driveWritable(sourceId) {
+  const c = writableCache.get(sourceId);
+  if (c && Date.now() - c.t < 30000) return c.ok;
+  const s = db.prepare('SELECT path FROM sources WHERE id = ?').get(sourceId);
+  const ok = !!s && fs.existsSync(s.path) && writable(s.path);
+  writableCache.set(sourceId, { ok, t: Date.now() });
+  return ok;
+}
 function driveInfo(src) {
   const counts = db.prepare(`SELECT COUNT(*) FILTER (WHERE media_type = 'image') AS photos, COUNT(*) FILTER (WHERE media_type = 'video') AS videos,
     IFNULL(SUM(size), 0) AS bytes FROM photos WHERE source_id = ?`).get(src.id);
@@ -314,9 +324,10 @@ const upload = multer({ dest: DIRS.tmp, limits: { fileSize: MAX_UPLOAD_MB * 1024
 
 function publicPhoto(p) {
   if (!p) return p;
-  const { sha256, stored_name, user_id, file_mtime, fav, favorite, qhash, phash, ...rest } = p;
+  const { sha256, stored_name, user_id, file_mtime, fav, favorite, qhash, phash, deleted_by, ...rest } = p;
   // v changes whenever the file does (drive rescans), so cached thumbnails refresh.
-  return { ...rest, favorite: !!(fav ?? favorite), read_only: !!p.source_id, v: sha256 ? sha256.slice(0, 10) : undefined };
+  // drive_writable: an admin can delete this drive file through Picturd.
+  return { ...rest, favorite: !!(fav ?? favorite), read_only: !!p.source_id, drive_writable: p.source_id ? driveWritable(p.source_id) : undefined, v: sha256 ? sha256.slice(0, 10) : undefined };
 }
 // A user sees their own uploads plus everything on drives they've been given access to.
 const VISIBLE = `(p.user_id = ? OR p.source_id IN (${ACCESSIBLE_SOURCES}))`;
@@ -346,24 +357,49 @@ const visibleIds = (req, ids) => {
   const st = db.prepare(`SELECT p.id FROM photos p WHERE p.id = ? AND ${LIVE}`);
   return (ids || []).map(Number).filter((id) => id && st.get(id, req.user.id, req.user.id));
 };
+// What you can delete: your own uploads, and for admins, files on drives they can see that are
+// mounted writable. In the trash: what you moved there.
+const canDeleteDrive = (req, p) => !!(req.user.is_admin && p.source_id && driveWritable(p.source_id));
 const ownedIds = (req, ids, trashed = false) => {
-  const st = db.prepare(`SELECT id FROM photos WHERE id = ? AND user_id = ? AND deleted_at IS ${trashed ? 'NOT ' : ''}NULL`);
-  return (ids || []).map(Number).filter((id) => id && st.get(id, req.user.id));
+  const st = db.prepare(`SELECT p.id, p.user_id, p.source_id, p.deleted_by FROM photos p WHERE p.id = ? AND p.deleted_at IS ${trashed ? 'NOT ' : ''}NULL`);
+  const visible = db.prepare(`SELECT 1 FROM photos p WHERE p.id = ? AND ${LIVE}`);
+  return (ids || []).map(Number).filter((id) => {
+    const p = id && st.get(id);
+    if (!p) return false;
+    if (p.user_id === req.user.id) return true;
+    if (trashed) return p.deleted_by === req.user.id;
+    return canDeleteDrive(req, p) && !!visible.get(id, req.user.id, req.user.id);
+  });
 };
-const trashIds = db.transaction((ids) => { const st = db.prepare("UPDATE photos SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?"); ids.forEach((id) => st.run(id)); });
-const restoreIds = db.transaction((ids) => { const st = db.prepare('UPDATE photos SET deleted_at = NULL WHERE id = ?'); ids.forEach((id) => st.run(id)); });
+const MY_TRASH = '(p.deleted_at IS NOT NULL AND (p.user_id = ? OR p.deleted_by = ?))'; // 2 params: your id twice
+const trashIds = db.transaction((ids, by = null) => { const st = db.prepare("UPDATE photos SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), deleted_by = ? WHERE id = ?"); ids.forEach((id) => st.run(by, id)); });
+const restoreIds = db.transaction((ids) => { const st = db.prepare('UPDATE photos SET deleted_at = NULL, deleted_by = NULL WHERE id = ?'); ids.forEach((id) => st.run(id)); });
 // One transaction for the rows (emptying a big trash was one disk sync per item), then the files.
+// A drive item deletes the file on the drive too; if that fails (drive offline or read-only now),
+// it stays in the trash and is tried again later. Returns how many were deleted.
 function purgeIds(ids) {
   const get = db.prepare('SELECT * FROM photos WHERE id = ?'), del = db.prepare('DELETE FROM photos WHERE id = ?');
-  const gone = db.transaction(() => ids.map((id) => get.get(id)).filter(Boolean).map((p) => (del.run(p.id), p)))();
+  const rows = ids.map((id) => get.get(id)).filter(Boolean).filter((p) => {
+    if (!p.source_id) return true;
+    const file = originalPath(p);
+    if (!file) return false;
+    try { fs.unlinkSync(file); return true; } catch (e) {
+      if (e.code === 'ENOENT') return true;
+      console.warn(`Trash: couldn't delete ${file} from its drive (${e.code}); kept in the trash`);
+      return false;
+    }
+  });
+  const gone = db.transaction(() => rows.map((p) => (del.run(p.id), p)))();
   gone.forEach(removePhotoFiles);
+  return gone.length;
 }
 // Empty items that have sat in the trash longer than TRASH_DAYS.
 function purgeExpiredTrash() {
   const cutoff = new Date(Date.now() - TRASH_DAYS * 864e5).toISOString();
   const ids = db.prepare('SELECT id FROM photos WHERE deleted_at IS NOT NULL AND deleted_at < ?').all(cutoff).map((r) => r.id);
-  if (ids.length) { purgeIds(ids); console.log(`Trash: removed ${ids.length} item(s) older than ${TRASH_DAYS} days`); }
-  return ids.length;
+  const n = ids.length ? purgeIds(ids) : 0;
+  if (n) console.log(`Trash: removed ${n} item(s) older than ${TRASH_DAYS} days`);
+  return n;
 }
 const setFavorite = db.transaction((uid, ids, on) => {
   const add = db.prepare('INSERT OR IGNORE INTO favorites (user_id, photo_id) VALUES (?, ?)');
@@ -412,7 +448,7 @@ app.get('/api/photos', (req, res) => {
     if (!albumRole(req, req.query.album)) return res.json({ photos: [], next: null });
     join = 'JOIN album_photos ap ON ap.photo_id = p.id AND ap.album_id = ? JOIN albums a ON a.id = ap.album_id'; joinParams.push(+req.query.album);
     where.unshift(VISIBLE_TO('p', 'COALESCE(ap.added_by, a.user_id)'));
-  } else if (req.query.trash === '1') { where.unshift('p.user_id = ? AND p.deleted_at IS NOT NULL'); params.unshift(uid); }
+  } else if (req.query.trash === '1') { where.unshift(MY_TRASH); params.unshift(uid, uid); }
   else { where.unshift(LIVE); params.unshift(uid, uid); }
   if (req.query.favorite === '1') { where.push('EXISTS(SELECT 1 FROM favorites f WHERE f.photo_id = p.id AND f.user_id = ?)'); params.push(uid); }
   if (req.query.type === 'video' || req.query.type === 'image') { where.push('media_type = ?'); params.push(req.query.type); }
@@ -464,9 +500,9 @@ app.patch('/api/photos/:id', (req, res) => {
 app.post('/api/photos/bulk', (req, res) => {
   const action = req.body.action;
   if (action === 'delete') {
-    // Moves your own uploads to the trash; drive items are read-only.
+    // Moves your own uploads to the trash, and for an admin, files on writable drives.
     const ids = ownedIds(req, req.body.ids);
-    trashIds(ids);
+    trashIds(ids, req.user.id);
     return res.json({ ok: true, count: ids.length, skipped: (req.body.ids || []).length - ids.length, trash_days: TRASH_DAYS });
   }
   if (action === 'restore') {
@@ -477,8 +513,8 @@ app.post('/api/photos/bulk', (req, res) => {
   if (action === 'purge') {
     // Delete forever: only items already in the trash.
     const ids = ownedIds(req, req.body.ids, true);
-    purgeIds(ids);
-    return res.json({ ok: true, count: ids.length });
+    const count = purgeIds(ids);
+    return res.json({ ok: true, count, kept: ids.length - count });
   }
   if (action === 'favorite' || action === 'unfavorite') {
     const ids = visibleIds(req, req.body.ids);
@@ -490,19 +526,23 @@ app.post('/api/photos/bulk', (req, res) => {
 
 // Moves an upload to the trash. If it's already in the trash, deletes it forever.
 app.delete('/api/photos/:id', (req, res) => {
-  const p = ownedPhoto(req, req.params.id);
+  const id = +req.params.id;
+  const p = ownedIds(req, [id]).length || ownedIds(req, [id], true).length ? db.prepare('SELECT * FROM photos WHERE id = ?').get(id) : null;
   if (!p) {
     const v = visiblePhoto(req, req.params.id);
-    return res.status(v ? 403 : 404).json({ error: !v ? 'Not found' : v.source_id ? 'Items on a drive are read-only' : 'Only the person who uploaded this can delete it' });
+    return res.status(v ? 403 : 404).json({ error: !v ? 'Not found' : v.source_id ? (req.user.is_admin ? 'This drive is mounted read-only, so its files can\'t be deleted here' : 'Only an admin can delete files on a drive') : 'Only the person who uploaded this can delete it' });
   }
-  if (p.deleted_at) { purgeIds([p.id]); return res.json({ ok: true, purged: true }); }
-  trashIds([p.id]);
+  if (p.deleted_at) {
+    if (!purgeIds([p.id])) return res.status(409).json({ error: "Couldn't delete the file from its drive. Is the drive connected and writable?" });
+    return res.json({ ok: true, purged: true });
+  }
+  trashIds([p.id], req.user.id);
   res.json({ ok: true, trashed: true, trash_days: TRASH_DAYS });
 });
 app.post('/api/trash/empty', (req, res) => {
-  const ids = db.prepare('SELECT id FROM photos WHERE user_id = ? AND deleted_at IS NOT NULL').all(req.user.id).map((r) => r.id);
-  purgeIds(ids);
-  res.json({ ok: true, count: ids.length });
+  const ids = db.prepare(`SELECT p.id FROM photos p WHERE ${MY_TRASH}`).all(req.user.id, req.user.id).map((r) => r.id);
+  const count = purgeIds(ids);
+  res.json({ ok: true, count, kept: ids.length - count });
 });
 
 // Months that have items, for the timeline scrubber.
@@ -524,13 +564,15 @@ app.get('/api/duplicates', (req, res) => {
   const groups = dupes.groupDuplicates(rows).map((g) => {
     const keep = dupes.pickKeeper(g);
     const exact = g.every((p) => p.qhash && p.qhash === g[0].qhash);
-    // What "keep one" would move to the trash: your own uploads other than the keeper.
-    const removable = g.filter((p) => p.id !== keep.id && p.user_id === uid);
+    // What "keep one" would move to the trash: what you can delete (your uploads; for admins,
+    // copies on writable drives) other than the keeper.
+    const canDel = (p) => p.user_id === uid || canDeleteDrive(req, p);
+    const removable = g.filter((p) => p.id !== keep.id && canDel(p));
     return {
       key: groupKey(g), kind: exact ? 'exact' : 'similar', keep: keep.id,
       removable: removable.map((p) => p.id), reclaim: removable.reduce((n, p) => n + (p.size || 0), 0),
       photos: g.sort((a, b) => (a.id === keep.id ? -1 : b.id === keep.id ? 1 : a.id - b.id))
-        .map((p) => ({ ...publicPhoto({ ...p, fav: favs.has(p.id) }), rel_path: p.rel_path, mine: p.user_id === uid })),
+        .map((p) => ({ ...publicPhoto({ ...p, fav: favs.has(p.id) }), rel_path: p.rel_path, mine: canDel(p) })),
     };
   }).filter((g) => !dismissed.has(g.key))
     .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'exact' ? -1 : 1) || b.reclaim - a.reclaim || (a.photos[0].taken_at < b.photos[0].taken_at ? 1 : -1));

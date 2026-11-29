@@ -496,23 +496,26 @@ $('#selDownload').onclick = () => downloadItems([...state.selected]);
 $('#selDelete').onclick = async () => {
   const ids = [...state.selected];
   if (state.trashMode) {
-    if (!(await confirmModal(`Delete ${plural(ids.length, 'item')} forever?`, 'The original files and thumbnails are removed from the server. This cannot be undone.', 'Delete forever'))) return;
+    if (!(await confirmModal(`Delete ${plural(ids.length, 'item')} forever?`, 'The original files and thumbnails are removed, including files on drives. This cannot be undone.', 'Delete forever'))) return;
     const r = await api('/api/photos/bulk', { method: 'POST', body: { ids, action: 'purge' } });
-    toast(`Deleted ${plural(r.count, 'item')} forever`);
+    toast(`Deleted ${plural(r.count, 'item')} forever${r.kept ? `. ${r.kept} couldn't be deleted from ${r.kept === 1 ? 'its drive' : 'their drives'} and stayed in the trash.` : ''}`);
     return (route(), loadStats());
   }
-  const onDrive = ids.filter((id) => state.byId.get(id)?.read_only).length;
-  if (onDrive === ids.length) return toast('Items on drives are read-only here. Manage those files on the drive itself.');
-  if (onDrive || state.user.settings?.confirmDelete) {
-    if (!(await confirmModal(`Move ${plural(ids.length - onDrive, 'item')} to the trash?`, `You can restore ${ids.length - onDrive === 1 ? 'it' : 'them'} from Trash for ${state.trashDays || 30} days.${onDrive ? ` ${plural(onDrive, 'item')} on drives will be skipped, since drives are read-only.` : ''}`, 'Move to trash'))) return;
+  const onDrive = ids.filter((id) => !canDelete(state.byId.get(id))).length;
+  const driveFiles = ids.filter((id) => state.byId.get(id)?.read_only && canDelete(state.byId.get(id))).length;
+  if (onDrive === ids.length) return toast(state.user.is_admin ? 'Those drives are mounted read-only, so their files can\'t be deleted here.' : 'Only an admin can delete files on drives.');
+  if (onDrive || driveFiles || state.user.settings?.confirmDelete) {
+    if (!(await confirmModal(`Move ${plural(ids.length - onDrive, 'item')} to the trash?`, `You can restore ${ids.length - onDrive === 1 ? 'it' : 'them'} from Trash for ${state.trashDays || 30} days.${driveFiles ? ` ${driveFiles === 1 ? 'One is a file' : `${driveFiles} are files`} on a drive: it disappears for everyone now, and the file is deleted from the drive when the trash is emptied.` : ''}${onDrive ? ` ${plural(onDrive, 'item')} on drives will be skipped.` : ''}`, 'Move to trash'))) return;
   }
-  await trashItems(ids.filter((id) => !state.byId.get(id)?.read_only));
+  await trashItems(ids.filter((id) => canDelete(state.byId.get(id))));
 };
 $('#selRestore').onclick = async () => {
   const ids = [...state.selected];
   const r = await api('/api/photos/bulk', { method: 'POST', body: { ids, action: 'restore' } });
   toast(`Restored ${plural(r.count, 'item')}`); route(); loadStats();
 };
+// Your own uploads, and for admins, files on drives mounted writable.
+const canDelete = (p) => !!p && (!p.read_only || (state.user.is_admin && p.drive_writable));
 // Move to trash with an Undo button on the toast.
 async function trashItems(ids, after = () => { route(); }) {
   const r = await api('/api/photos/bulk', { method: 'POST', body: { ids, action: 'delete' } });
@@ -579,7 +582,7 @@ async function renderDuplicates() {
     </section>`;
   };
   const removable = d.exact.removable + d.similar.removable;
-  const nothingToDelete = 'The extra copies in these sets are on drives or belong to someone else, so there is nothing of yours to move to the trash. Picturd never deletes files on a drive: remove them on the drive itself.';
+  const nothingToDelete = `The extra copies in these sets are on drives or belong to someone else, so there is nothing of yours to move to the trash. ${state.user.is_admin ? 'Drives mounted read-only (:ro) can\'t have files deleted here.' : 'Only an admin can delete files on a drive.'}`;
   const checking = (d.total && !removable ? `<div class="notice">${ICON.drive}<span>${esc(nothingToDelete)}</span></div>` : '') + (d.checking ? `<div class="notice">${ICON.scan}<span>Checking older photos and videos for duplicates: ${d.checking.done.toLocaleString()} of ${d.checking.total.toLocaleString()}. This page updates as it goes.</span></div>` : '');
   view.innerHTML = `<div id="dupes"><div class="page-head"><h1>Duplicates</h1>
       <div class="sub">${[d.exact.groups && `${plural(d.exact.groups, 'set')} of exact copies`, d.similar.groups && `${plural(d.similar.groups, 'set')} that look alike`].filter(Boolean).join(' · ')}</div>
@@ -611,7 +614,7 @@ async function renderDuplicates() {
     ...groups.filter((g) => kinds.includes(g.kind)).flatMap((g) => g.photos.filter((p) => p.id !== g.keep && p.mine).map((p) => p.id)),
     ...(d.more || []).filter((g) => kinds.includes(g.kind)).flatMap((g) => g.removable),
   ];
-  const driveNote = d.drive_only ? ` ${plural(d.drive_only, 'set')} with nothing of yours to remove (copies on drives or someone else's) ${d.drive_only === 1 ? 'is' : 'are'} left alone: Picturd never deletes files on a drive.` : '';
+  const driveNote = d.drive_only ? ` ${plural(d.drive_only, 'set')} with nothing of yours to remove (copies on drives or someone else's) ${d.drive_only === 1 ? 'is' : 'are'} left alone.` : '';
   const all = $('#cleanAll');
   if (all) all.onclick = async () => {
     const ids = toTrash(['exact']);
@@ -1019,7 +1022,7 @@ async function renderDrives() {
   if (token !== state.route) return;
   const userById = new Map(users.map((u) => [u.id, u]));
   const statusClass = (st) => (!st ? '' : st.startsWith('error') ? 'err' : st.startsWith('warning') || st.startsWith('stopped') ? 'warn' : '');
-  view.innerHTML = `<div class="page-head"><h1>Drives</h1><div class="sub">Folders Picturd indexes in place. Files stay where they are and are never changed.</div>
+  view.innerHTML = `<div class="page-head"><h1>Drives</h1><div class="sub">Folders Picturd indexes in place. Files stay where they are. Admins can delete drive files through the trash on drives mounted writable.</div>
       <div class="actions"><button class="btn primary" id="addDrive">${ICON.plus}Add drive</button></div></div>
     <div class="cards">
       ${drives.map((d) => {
@@ -1253,7 +1256,7 @@ function showItem() {
   $('#vSub').textContent = fmtViewer.format(parseLocal(p.taken_at)) + (isVideo ? ` · ${fmtDur(p.duration)}` : '');
   $('#vCount').textContent = `${vIndex + 1} / ${state.next ? `${state.photos.length}+` : state.photos.length}`;
   $('#vFav').classList.toggle('on', p.favorite);
-  $('#vDelete').hidden = !!p.read_only;
+  $('#vDelete').hidden = !canDelete(p);
   $('#vRestore').hidden = !state.trashMode;
   $('#vFav').hidden = $('#vAlbum').hidden = !!state.trashMode;
   $('#vDelete').title = state.trashMode ? 'Delete forever' : 'Move to trash (Del)';
@@ -1292,7 +1295,7 @@ async function renderInfo(p) {
   panel.innerHTML = `<h3>Details</h3>
     <div class="item">${ICON.cal}<div><div class="k">${esc(fmtLong.format(d))}</div>
       <div class="v">${esc(fmtTime.format(d))} · ${src}${full.read_only ? '' : ' · <button class="edit-date" id="editDate">Edit</button>'}</div></div></div>
-    ${full.read_only ? `<div class="item">${ICON.drive}<div><div class="k">${esc(full.source_name || 'Drive')}</div><div class="v">${esc(full.rel_path || '')} · read-only</div></div></div>` : ''}
+    ${full.read_only ? `<div class="item">${ICON.drive}<div><div class="k">${esc(full.source_name || 'Drive')}</div><div class="v">${esc(full.rel_path || '')}${canDelete(full) ? '' : ' · read-only'}</div></div></div>` : ''}
     <div class="item">${isVideo ? ICON.film : ICON.img}<div><div class="k">${esc(full.original_name)}</div>
       <div class="v">${full.width}×${full.height}${isVideo ? ` · ${fmtDur(full.duration)}${full.video_codec ? ' · ' + esc(full.video_codec.toUpperCase()) : ''}` : ` · ${((full.width * full.height) / 1e6).toFixed(1)} MP`} · ${fmtSize(full.size)}</div></div></div>
     ${full.camera ? `<div class="item">${ICON.cam}<div><div class="k">${esc(full.camera)}</div><div class="v">${esc(full.lens ? full.lens + (camBits ? ' · ' : '') : '')}${esc(camBits)}</div></div></div>` : ''}
@@ -1330,12 +1333,12 @@ $('#vDelete').onclick = async () => {
   const p = state.photos[vIndex];
   const kind = p.media_type === 'video' ? 'video' : 'photo';
   if (state.trashMode) {
-    if (!(await confirmModal(`Delete this ${kind} forever?`, `${p.original_name} will be removed from the server. This cannot be undone.`, 'Delete forever'))) return;
+    if (!(await confirmModal(`Delete this ${kind} forever?`, `${p.original_name} will be removed ${p.read_only ? 'from its drive' : 'from the server'}. This cannot be undone.`, 'Delete forever'))) return;
     await api(`/api/photos/${p.id}`, { method: 'DELETE' });
     toast(`Deleted ${p.original_name} forever`);
     return dropFromViewer(p);
   }
-  if (state.user.settings?.confirmDelete && !(await confirmModal(`Move this ${kind} to the trash?`, `You can restore it from Trash for ${state.trashDays || 30} days.`, 'Move to trash'))) return;
+  if ((p.read_only || state.user.settings?.confirmDelete) && !(await confirmModal(`Move this ${kind} to the trash?`, `You can restore it from Trash for ${state.trashDays || 30} days.${p.read_only ? ` It's a file on ${esc(p.source_name || 'a drive')}: it disappears for everyone now, and the file is deleted from the drive when the trash is emptied.` : ''}`, 'Move to trash'))) return;
   await trashItems([p.id], () => { vDirty = true; dropFromViewer(p); });
 };
 $('#vRestore').onclick = async () => {

@@ -27,7 +27,7 @@ services:
       # These two make the host's disks, NAS shares and USB drives browsable when you add a drive
       # (Settings > Drives > Add drive). They're writable, so drives can take uploads and phone
       # backups once you tick "Allow uploads" on a drive. Picturd only ever adds files to a drive's
-      # "Picturd uploads" folder; it never deletes or changes files on a drive.
+      # "Picturd uploads" folder, and only admins can delete drive files (through the trash).
       # Add :ro to the end of a line to make it read-only.
       - /mnt:/drives/mnt
       - /media:/drives/media
