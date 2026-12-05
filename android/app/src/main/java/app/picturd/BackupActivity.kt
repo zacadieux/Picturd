@@ -34,6 +34,7 @@ import kotlinx.coroutines.withContext
 class BackupActivity : AppCompatActivity() {
     private lateinit var prefs: Prefs
     private lateinit var status: TextView
+    private lateinit var progress: com.google.android.material.progressindicator.LinearProgressIndicator
     private lateinit var permissionBtn: Button
     private lateinit var enabled: CompoundButton
     private var pending: Int? = null
@@ -66,6 +67,7 @@ class BackupActivity : AppCompatActivity() {
         findViewById<MaterialToolbar>(R.id.toolbar).setNavigationOnClickListener { finish() }
 
         status = findViewById(R.id.status)
+        progress = findViewById(R.id.progress)
         permissionBtn = findViewById(R.id.permission)
         permissionBtn.setOnClickListener { askPermissions.launch(MediaScan.permissionsToAsk()) }
 
@@ -122,7 +124,7 @@ class BackupActivity : AppCompatActivity() {
         // Keep the status line current while the screen is open.
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                while (true) { showStatus(); delay(2000) }
+                while (true) { showStatus(); delay(if (Backup.lock.isLocked) 500 else 2000) }
             }
         }
         if (!MediaScan.hasPermission(this)) askPermissions.launch(MediaScan.permissionsToAsk())
@@ -152,8 +154,23 @@ class BackupActivity : AppCompatActivity() {
 
     private fun showStatus() {
         val lines = mutableListOf<String>()
-        if (Backup.lock.isLocked) lines += "Backing up now…"
-        else if (!prefs.backupOn) lines += "Automatic backup is off."
+        val live = Backup.live
+        if (live != null) {
+            // done/total files, plus how far the current file is.
+            val part = if (live.size > 0) (live.sent.toDouble() / live.size).coerceIn(0.0, 1.0) else 0.0
+            val pct = if (live.size > 0) " · ${(part * 100).toInt()}% of ${Uploads.size(live.size)}" else ""
+            lines += "Backing up ${live.done + 1} of ${live.total}: ${live.name}$pct"
+            progress.visibility = View.VISIBLE
+            progress.setBusy(false)
+            progress.setProgressCompat((((live.done + part) / live.total.coerceAtLeast(1)) * 1000).toInt(), true)
+        } else if (Backup.lock.isLocked) {
+            lines += "Backing up now…"
+            progress.visibility = View.VISIBLE
+            progress.setBusy(true)
+        } else {
+            progress.visibility = View.GONE
+            if (!prefs.backupOn) lines += "Automatic backup is off."
+        }
         pending?.let { if (it > 0) lines += "$it waiting to back up" else if (prefs.configured) lines += "Everything chosen is backed up" }
         if (prefs.lastRun > 0) lines += "Last run ${DateUtils.getRelativeTimeSpanString(prefs.lastRun)}: ${prefs.lastMessage}"
         drivesError?.let { lines += it }
