@@ -113,6 +113,10 @@ object Backup {
 
     /** Only one backup at a time, whichever trigger started it. */
     val lock = Mutex()
+
+    /** What the running backup is doing, for the backup screen. null when none is running. */
+    data class Live(val done: Int, val total: Int, val name: String, val sent: Long, val size: Long)
+    @Volatile var live: Live? = null
 }
 
 class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -185,6 +189,10 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         // from the background; the backup still runs, just with less time.
         try { setForeground(foreground(progress("Starting", 0, todo.size))) } catch (e: Exception) { }
 
+        try { return upload(db, todo) } finally { Backup.live = null }
+    }
+
+    private suspend fun upload(db: BackupDb, todo: List<Pair<MediaItem, Long>>): Result {
         var added = 0; var skipped = 0; var failed = 0
         val blocked = mutableSetOf<Long>()
         for ((i, pair) in todo.withIndex()) {
@@ -194,8 +202,11 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             if (isStopped) break
             val label = item.name
             try { setForeground(foreground(progress(label, i, todo.size))) } catch (e: Exception) { }
+            Backup.live = Backup.Live(i, todo.size, label, 0, item.size)
             try {
-                val (status, error) = Api.upload(prefs, driveId, applicationContext.contentResolver, item.uri, item.name, item.mime, item.takenMs) { }
+                val (status, error) = Api.upload(prefs, driveId, applicationContext.contentResolver, item.uri, item.name, item.mime, item.takenMs) { n ->
+                    Backup.live = Backup.Live(i, todo.size, label, n, item.size)
+                }
                 when (status) {
                     "added", "duplicate", "saved" -> { db.markDone(target, item, status); added++ }
                     // The private library can't take some types (like HEIC); a drive keeps them.

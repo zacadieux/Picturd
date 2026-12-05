@@ -479,18 +479,29 @@ $('#selRemove').onclick = async () => {
   toast(r.count < ids.length ? `Took ${r.count} out of ${state.album.name}. You can only take out what you added.` : `Took ${r.count} out of ${state.album.name}`);
   route();
 };
-// Download originals: one item directly, several as a zip. A real form post lets the
-// browser stream the zip to disk with its own progress bar, however big it gets.
+// Download originals: one item directly, several as a zip. The zip is a real download
+// (a form post, or a link for the Android app's download manager), so it streams to disk
+// however big it gets; the page follows along by asking the server how much it has sent.
 function downloadItems(ids) {
   if (!ids.length) return;
   if (ids.length === 1) { const a = document.createElement('a'); a.href = `/media/original/${ids[0]}?download=1`; a.click(); return; }
+  const token = newToken();
   // The Android app hands downloads to the phone's download manager, which can only fetch a link.
-  if (phoneApp) { phoneApp.download(`${location.origin}/api/photos/zip?ids=${ids.join(',')}`); toast(`Downloading a zip of ${plural(ids.length, 'item')}`); return; }
-  const f = document.createElement('form');
-  f.method = 'POST'; f.action = '/api/photos/zip'; f.hidden = true;
-  f.innerHTML = `<input type="hidden" name="ids" value="${ids.join(',')}">`;
-  document.body.append(f); f.submit(); f.remove();
-  toast(`Preparing a zip of ${plural(ids.length, 'item')}. It downloads as it's made.`);
+  if (phoneApp) phoneApp.download(`${location.origin}/api/photos/zip?ids=${ids.join(',')}&progress=${token}`);
+  else {
+    const f = document.createElement('form');
+    f.method = 'POST'; f.action = '/api/photos/zip'; f.hidden = true;
+    f.innerHTML = `<input type="hidden" name="ids" value="${ids.join(',')}"><input type="hidden" name="progress" value="${token}">`;
+    document.body.append(f); f.submit(); f.remove();
+  }
+  trackDownload(token, `Zip of ${plural(ids.length, 'item')}`);
+}
+function downloadAlbum(album) {
+  const token = newToken();
+  const url = `/api/albums/${album.id}/zip?progress=${token}`;
+  if (phoneApp) phoneApp.download(location.origin + url);
+  else { const a = document.createElement('a'); a.href = url; a.download = ''; a.click(); }
+  trackDownload(token, album.name);
 }
 $('#selDownload').onclick = () => downloadItems([...state.selected]);
 $('#selDelete').onclick = async () => {
@@ -668,7 +679,7 @@ async function renderAlbum(id) {
     : ` · Shared by ${esc(album.owner_name || 'someone')} · ${canAdd ? 'you can add photos' : 'view only'}`;
   const head = `<h1 id="albumTitle" ${owner ? 'title="Click to rename" style="cursor:text"' : ''}>${esc(album.name)}</h1>
     <div class="sub">${plural(album.count, 'item')}${album.first_taken ? ' · ' + rangeLabel(album.first_taken, album.last_taken) : ''}${who}</div>
-    <div class="actions">${canAdd ? `<button class="btn" id="albumAdd">${ICON.plus}Upload to album</button>` : ''}${owner ? `<button class="btn ghost" id="albumShare">${ICON.users}Share</button>` : ''}${album.count ? `<a class="btn ghost" id="albumZip" href="/api/albums/${album.id}/zip" download>Download</a>` : ''}${owner ? '<button class="btn ghost" id="albumDel">Delete album</button>' : '<button class="btn ghost" id="albumLeave">Leave album</button>'}</div>`;
+    <div class="actions">${canAdd ? `<button class="btn" id="albumAdd">${ICON.plus}Upload to album</button>` : ''}${owner ? `<button class="btn ghost" id="albumShare">${ICON.users}Share</button>` : ''}${album.count ? `<button class="btn ghost" id="albumZip">Download</button>` : ''}${owner ? '<button class="btn ghost" id="albumDel">Delete album</button>' : '<button class="btn ghost" id="albumLeave">Leave album</button>'}</div>`;
   await renderMediaView({ album: id }, { head, sub: ' ', emptyTitle: 'This album is empty', emptyText: canAdd ? 'Select items in your timeline and choose "Add to album", or drop files here to upload straight into this album.' : 'Nothing has been added yet.' });
   $('#subline')?.remove();
   if (owner) $('#albumTitle').onclick = async () => {
@@ -676,6 +687,7 @@ async function renderAlbum(id) {
     if (name && name !== album.name) { await api(`/api/albums/${id}`, { method: 'PATCH', body: { name } }); route(); }
   };
   if (canAdd) $('#albumAdd').onclick = () => $('#fileInput').click();
+  if ($('#albumZip')) $('#albumZip').onclick = () => downloadAlbum(album);
   if (owner) $('#albumShare').onclick = () => shareModal(album);
   if ($('#albumMembers')) $('#albumMembers').onclick = () => shareModal(album);
   if (!owner) $('#albumLeave').onclick = async () => {
@@ -1175,10 +1187,10 @@ let modalEscape = null;
 function openModal() { $('#modal').hidden = false; }
 function closeModal() { $('#modal').hidden = true; $('#modalBody').onclick = null; modalEscape = null; }
 $('#modal').addEventListener('mousedown', (e) => { if (e.target.id === 'modal') (modalEscape || closeModal)(); });
-function confirmModal(title, text, okLabel = 'OK') {
+function confirmModal(title, text, okLabel = 'OK', cancelLabel = 'Cancel') {
   return new Promise((resolve) => {
     const body = $('#modalBody');
-    body.innerHTML = `<h2>${esc(title)}</h2><p>${esc(text)}</p><div class="row"><button class="btn ghost" data-v="0">Cancel</button><button class="btn danger" data-v="1">${esc(okLabel)}</button></div>`;
+    body.innerHTML = `<h2>${esc(title)}</h2><p>${esc(text)}</p><div class="row"><button class="btn ghost" data-v="0">${esc(cancelLabel)}</button><button class="btn danger" data-v="1">${esc(okLabel)}</button></div>`;
     openModal(); $('[data-v="1"]', body).focus();
     body.onclick = (e) => { const b = e.target.closest('[data-v]'); if (b) { closeModal(); resolve(b.dataset.v === '1'); } };
     modalEscape = () => { closeModal(); resolve(false); };
@@ -1506,74 +1518,219 @@ window.addEventListener('drop', (e) => {
 });
 
 const ACCEPT = /\.(jpe?g|png|webp|gif|tiff?|avif|mp4|m4v|mov|webm|mkv|avi|3gp|mpe?g)$/i;
-// Where an upload goes: the private library, or a drive that takes uploads. Only asked when there is a choice.
-function chooseUploadTarget(count) {
+// Phones always get asked where an upload goes; computers only when there's a drive to pick.
+const onPhone = () => !!phoneApp || matchMedia('(pointer: coarse)').matches;
+
+// Where an upload goes: the private library or a drive that takes uploads, and
+// optionally an album too. Resolves with { driveId, albumId } or null when cancelled.
+async function chooseUploadTarget(count) {
   const targets = (state.myDrives || []).filter((d) => d.uploads);
-  if (!targets.length) return Promise.resolve('');
+  const inAlbum = state.album && state.album.role !== 'viewer' && /^#\/album\//.test(location.hash) ? state.album : null;
+  if (!targets.length && !onPhone()) return { driveId: '', albumId: inAlbum?.id || '' };
+  const albums = await api('/api/albums').then((r) => r.albums.filter((a) => a.role !== 'viewer')).catch(() => []);
   const here = parseHash().path.match(/^\/drive\/(\d+)/)?.[1];
   const last = localStorage.getItem('picturd.uploadTo') || '';
   const pick = targets.some((d) => String(d.id) === here) ? here : targets.some((d) => String(d.id) === last) ? last : '';
+  const hidden = state.user.is_admin && (state.myDrives || []).some((d) => !d.uploads);
   return new Promise((resolve) => {
     const body = $('#modalBody');
     const opt = (v, title, sub, icon) => `<label class="target"><input type="radio" name="to" value="${v}" ${v === pick ? 'checked' : ''}>${icon}<span><b>${esc(title)}</b><small>${sub}</small></span></label>`;
     body.innerHTML = `<h2>Upload ${plural(count, 'file')} to…</h2><form><div class="targets">
       ${opt('', 'My library', 'Private to you. You can delete them later.', ICON.img)}
       ${targets.map((d) => opt(String(d.id), d.name, `Saved on the drive in <code>Picturd uploads/${esc(state.user.username)}</code>. Everyone who can see the drive sees them.`, ICON.drive)).join('')}
-      </div><div class="row"><button class="btn ghost" type="button" data-cancel>Cancel</button><button class="btn primary">Upload</button></div></form>`;
+      </div>${hidden ? '<p class="hint" style="margin:-6px 0 14px">Drives that don\'t take uploads aren\'t listed. Switch on "Allow uploads" in <a href="#/settings/drives">Settings &gt; Drives</a>.</p>' : ''}
+      <label class="field">Also add to an album
+        <select name="album"><option value="">No album</option>
+          ${albums.map((a) => `<option value="${a.id}" ${a.id === inAlbum?.id ? 'selected' : ''}>${esc(a.name)}${a.role === 'contributor' ? ` (shared by ${esc(a.owner_name || 'someone')})` : ''}</option>`).join('')}
+          <option value="new">New album…</option></select></label>
+      <label class="field" data-newalbum hidden>New album name<input name="newAlbum" maxlength="200" placeholder="Album name"></label>
+      <div class="row"><button class="btn ghost" type="button" data-cancel>Cancel</button><button class="btn primary">Upload</button></div></form>`;
+    const form = $('form', body);
+    form.album.onchange = () => { const n = form.album.value === 'new'; $('[data-newalbum]', body).hidden = !n; if (n) form.newAlbum.focus(); };
     openModal(); $('.btn.primary', body).focus();
-    $('form', body).onsubmit = (e) => { e.preventDefault(); const v = $('input[name=to]:checked', body)?.value || ''; localStorage.setItem('picturd.uploadTo', v); closeModal(); resolve(v); };
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const driveId = $('input[name=to]:checked', body)?.value || '';
+      let albumId = form.album.value;
+      if (albumId === 'new') {
+        const name = form.newAlbum.value.trim();
+        if (!name) return form.newAlbum.focus();
+        try { albumId = (await api('/api/albums', { method: 'POST', body: { name } })).id; } catch (err) { return toast(err.message); }
+      }
+      localStorage.setItem('picturd.uploadTo', driveId); closeModal(); resolve({ driveId, albumId });
+    };
     $('[data-cancel]', body).onclick = () => { closeModal(); resolve(null); };
     modalEscape = () => { closeModal(); resolve(null); };
   });
 }
+
+// ---------- Transfers (upload and download progress) ----------
+const CLOSE_SVG = '<svg viewBox="0 0 24 24" style="width:16px;height:16px"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+const newToken = () => [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, '0')).join('');
+// A card in the stack at the bottom right. Every upload and download gets its own.
+function transferCard() {
+  const box = $('#uploads'); box.hidden = false;
+  const card = document.createElement('div'); card.className = 'transfer';
+  box.append(card);
+  card.remove_ = () => { card.remove(); if (!box.children.length) box.hidden = true; };
+  return card;
+}
+// Speed over the last few seconds, for "2.1 MB/s · about 30 s left".
+function rateMeter() {
+  const samples = [];
+  return (bytes) => {
+    const now = performance.now();
+    samples.push([now, bytes]);
+    while (samples.length > 2 && now - samples[0][0] > 6000) samples.shift();
+    const [t0, b0] = samples[0];
+    return now - t0 > 800 ? ((bytes - b0) / (now - t0)) * 1000 : 0;
+  };
+}
+function fmtEta(sec) {
+  if (!isFinite(sec) || sec <= 0) return '';
+  if (sec < 60) return `about ${Math.max(1, Math.round(sec / 5) * 5)} s left`;
+  if (sec < 3600) return `about ${Math.round(sec / 60)} min left`;
+  return `about ${(sec / 3600).toFixed(1)} h left`;
+}
+const fmtRate = (bps) => (bps > 0 ? `${fmtSize(bps)}/s` : '');
+
+// Follows a zip download by asking the server how far it has got.
+function trackDownload(token, label) {
+  const card = transferCard();
+  const rate = rateMeter();
+  let waited = 0, timer;
+  const close = () => { clearTimeout(timer); card.remove_(); };
+  const render = (title, pct, line, cls = '') => {
+    card.className = `transfer ${cls}`;
+    card.innerHTML = `<div class="h"><span>${title}</span><button class="icon-btn" aria-label="Hide">${CLOSE_SVG}</button></div>
+      <div class="cur">${esc(label)}</div>
+      <div class="bar ${pct == null ? 'busy' : ''}"><i style="width:${pct ?? 100}%"></i></div><div class="d">${line}</div>`;
+    $('.icon-btn', card).onclick = close;
+  };
+  render('Preparing download…', null, phoneApp ? 'Your phone saves it in Downloads.' : 'Your browser saves it as it arrives.');
+  const poll = async () => {
+    let p;
+    try { p = await api(`/api/downloads/${token}`); } catch { p = { state: 'waiting' }; }
+    if (p.state === 'waiting') {
+      waited++;
+      // The server never saw it: the download manager may be waiting for a network, or it was blocked.
+      if (waited > 90) return render('Download handed over', 100, phoneApp ? 'See the notification for its progress.' : 'See your browser\'s downloads for its progress.');
+    } else if (p.state === 'sending') {
+      const bps = rate(p.sent), pct = p.total ? Math.min(100, (p.sent / p.total) * 100) : 0;
+      render(`Downloading ${Math.floor(pct)}%`, pct, [`${fmtSize(p.sent)} of ${fmtSize(p.total)}`, fmtRate(bps), fmtEta((p.total - p.sent) / bps)].filter(Boolean).join(' · '));
+    } else if (p.state === 'done') {
+      render('Download complete', 100, `${plural(p.count, 'item')} · ${fmtSize(p.total)}${p.skipped ? ` · ${p.skipped} couldn't be read (see "Not included.txt")` : ''}${phoneApp ? ' · in Downloads' : ''}`, 'ok');
+      timer = setTimeout(close, 8000); return;
+    } else {
+      render('Download stopped', 100, esc(p.error || 'Something went wrong'), 'err'); return;
+    }
+    timer = setTimeout(poll, 1000);
+  };
+  timer = setTimeout(poll, 600);
+}
+
+const STATUS_TEXT = { added: 'Added', restored: 'Restored from trash', duplicate: 'Already there', saved: 'Saved on drive', unsupported: 'Not supported', error: 'Failed', cancelled: 'Cancelled' };
 async function uploadFiles(files) {
   const ok = files.filter((f) => ACCEPT.test(f.name));
   const skipped = files.length - ok.length;
   if (!ok.length) return toast(skipped ? 'Those files aren\'t supported. Picturd takes JPEG, PNG, WebP, GIF, TIFF, AVIF, MP4, MOV, WebM and MKV.' : 'No files');
-  const driveId = await chooseUploadTarget(ok.length);
-  if (driveId == null) return;
-  const albumId = state.album && state.album.role !== 'viewer' ? state.album.id : undefined;
-  const box = $('#uploads'); box.hidden = false;
+  const target = await chooseUploadTarget(ok.length);
+  if (!target) return;
+  const { driveId, albumId } = target;
+  const where = [driveId ? (state.myDrives || []).find((d) => String(d.id) === String(driveId))?.name || 'a drive' : 'My library'];
+  if (albumId) where.push(`album "${(await api(`/api/albums/${albumId}`).catch(() => null))?.name || 'chosen'}"`);
+
+  const card = transferCard();
   const total = ok.reduce((s, f) => s + f.size, 0) || 1;
-  let sent = 0, current = '';
+  const items = ok.map((f) => ({ f, sent: 0, status: 'waiting' }));
   const counts = { added: 0, duplicate: 0, error: 0, unsupported: skipped };
   const errors = [];
-  const label = `Uploading ${plural(ok.length, 'file')}…`;
-  const render = (title) => {
-    box.innerHTML = `<div class="h"><span>${title}</span><button class="icon-btn" style="width:28px;height:28px" aria-label="Hide" onclick="this.closest('.uploads').hidden=true"><svg viewBox="0 0 24 24" style="width:16px;height:16px"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
-      <div class="bar"><i style="width:${Math.round((sent / total) * 100)}%"></i></div>
-      <div class="d">${counts.added} added${counts.restored ? ` · ${counts.restored} restored from trash` : ''}${counts.duplicate ? ` · ${counts.duplicate} already in library` : ''}${counts.onDrive ? ` · ${counts.onDrive} also on a drive (<a href="#/duplicates">see Duplicates</a>)` : ''}${counts.error ? ` · ${counts.error} failed` : ''}${counts.unsupported ? ` · ${counts.unsupported} skipped` : ''}</div>
-      ${current ? `<div class="cur">${esc(current)}</div>` : ''}${errors.length ? `<div class="cur" style="color:var(--danger)">${esc(errors.slice(-1)[0])}</div>` : ''}`;
+  let sent = 0, finished = false, cancelled = false, xhr = null, showList = ok.length <= 3, title = `Uploading ${plural(ok.length, 'file')}`;
+  const rate = rateMeter();
+  card.innerHTML = `<div class="h"><span data-t></span><button class="icon-btn" data-x aria-label="Cancel upload" title="Cancel">${CLOSE_SVG}</button></div>
+    <div class="cur">To ${esc(where.join(', '))}</div>
+    <div class="bar"><i></i></div><div class="d" data-line></div><div class="d" data-counts></div>
+    <button class="linkish" data-toggle></button>
+    <ul class="files" ${showList ? '' : 'hidden'}>${items.map(() => '<li><span class="n"></span><span class="s"></span><span class="fb"><i></i></span></li>').join('')}</ul>`;
+  const rows = $$('.files li', card);
+  items.forEach((it, i) => { it.row = rows[i]; $('.n', it.row).textContent = it.f.name; });
+  const toggle = $('[data-toggle]', card);
+  toggle.onclick = () => { showList = !showList; $('.files', card).hidden = !showList; paint(); };
+  $('[data-x]', card).onclick = async () => {
+    if (finished) return card.remove_();
+    if (!(await confirmModal('Cancel the upload?', 'Files that already finished stay. The rest are not uploaded.', 'Cancel upload', 'Keep uploading'))) return;
+    cancelled = true; xhr?.abort();
   };
-  render(label);
+  let queued = false;
+  const paint = () => {
+    queued = false;
+    const pct = Math.min(100, (sent / total) * 100);
+    const bps = finished ? 0 : rate(sent);
+    const doneFiles = items.filter((it) => !['waiting', 'uploading', 'sent', 'processing'].includes(it.status)).length;
+    $('[data-t]', card).textContent = finished ? title : `${title} · ${Math.floor(pct)}%`;
+    $('.bar i', card).style.width = `${pct}%`;
+    $('[data-line]', card).textContent = finished ? `${fmtSize(total)} sent` : [`${doneFiles} of ${ok.length} files`, `${fmtSize(sent)} of ${fmtSize(total)}`, fmtRate(bps), fmtEta((total - sent) / bps)].filter(Boolean).join(' · ');
+    $('[data-counts]', card).innerHTML = `${counts.added} added${counts.restored ? ` · ${counts.restored} restored from trash` : ''}${counts.duplicate ? ` · ${counts.duplicate} already there` : ''}${counts.saved ? ` · ${counts.saved} saved on drive` : ''}${counts.onDrive ? ` · ${counts.onDrive} also on a drive (<a href="#/duplicates">see Duplicates</a>)` : ''}${counts.error ? ` · ${counts.error} failed` : ''}${counts.unsupported ? ` · ${counts.unsupported} skipped` : ''}${counts.cancelled ? ` · ${counts.cancelled} cancelled` : ''}`
+      + (errors.length ? `<div class="err-line">${esc(errors.slice(-1)[0])}</div>` : '');
+    toggle.textContent = showList ? 'Hide files' : `Show ${plural(ok.length, 'file')}`;
+    if (!showList) return;
+    for (const it of items) {
+      const p = it.f.size ? Math.min(100, (it.sent / it.f.size) * 100) : 100;
+      const txt = it.status === 'uploading' ? `${Math.floor(p)}%` : it.status === 'processing' ? 'Processing…' : it.status === 'sent' ? 'Sent' : it.status === 'waiting' ? 'Waiting' : STATUS_TEXT[it.status] || it.status;
+      if (it.txt !== txt) { it.txt = txt; $('.s', it.row).textContent = txt; it.row.className = it.status; if (it.error) it.row.title = it.error; }
+      $('.fb i', it.row).style.width = `${it.status === 'waiting' ? 0 : it.status === 'uploading' ? p : 100}%`;
+    }
+    const active = items.find((it) => it.status === 'uploading') || items.find((it) => it.status === 'processing');
+    if (active && !finished) { const ul = $('.files', card); if (active.row.offsetTop < ul.scrollTop || active.row.offsetTop > ul.scrollTop + ul.clientHeight - 30) ul.scrollTop = active.row.offsetTop - 40; }
+  };
+  const repaint = () => { if (!queued) { queued = true; requestAnimationFrame(paint); } };
+  paint();
+
   // Batches of up to 8 files / 64 MB; big videos go alone.
   const batches = []; let cur = [], curSize = 0;
-  for (const f of ok) { if (cur.length && (cur.length >= 8 || curSize + f.size > 64e6)) { batches.push(cur); cur = []; curSize = 0; } cur.push(f); curSize += f.size; }
+  for (const it of items) { if (cur.length && (cur.length >= 8 || curSize + it.f.size > 64e6)) { batches.push(cur); cur = []; curSize = 0; } cur.push(it); curSize += it.f.size; }
   if (cur.length) batches.push(cur);
   for (const batch of batches) {
+    if (cancelled) break;
     const fd = new FormData();
     if (albumId) fd.append('albumId', albumId);
     if (driveId) fd.append('driveId', driveId);
-    batch.forEach((f) => fd.append('lastModified', f.lastModified));
-    batch.forEach((f) => fd.append('files', f, f.name));
-    const batchSize = batch.reduce((s, f) => s + f.size, 0), base = sent;
-    current = batch.length === 1 ? batch[0].name : `${batch[0].name} and ${batch.length - 1} more`;
+    batch.forEach((it) => fd.append('lastModified', it.f.lastModified));
+    batch.forEach((it) => fd.append('files', it.f, it.f.name));
+    const batchSize = batch.reduce((s, it) => s + it.f.size, 0), base = sent;
+    batch.forEach((it) => (it.status = 'uploading'));
     try {
       const res = await xhrUpload(fd, (loaded) => {
         sent = base + Math.min(loaded, batchSize);
-        render(loaded >= batchSize ? 'Processing…' : label);
+        // The form sends files in order, so the bytes so far say how far each file is.
+        let left = loaded;
+        for (const it of batch) { it.sent = Math.max(0, Math.min(it.f.size, left)); left -= it.f.size; if (it.sent >= it.f.size) it.status = loaded >= batchSize ? 'processing' : 'sent'; }
+        repaint();
+      }, (x) => (xhr = x));
+      res.results.forEach((r, i) => {
+        const it = batch[i]; if (it) { it.status = r.status; it.error = r.error; }
+        counts[r.status] = (counts[r.status] || 0) + 1; if (r.on_drive) counts.onDrive = (counts.onDrive || 0) + 1; if (r.status === 'error') errors.push(`${r.name}: ${r.error}`);
       });
-      res.results.forEach((r) => { counts[r.status] = (counts[r.status] || 0) + 1; if (r.on_drive) counts.onDrive = (counts.onDrive || 0) + 1; if (r.status === 'error') errors.push(`${r.name}: ${r.error}`); });
-    } catch (e) { counts.error += batch.length; errors.push(e.message); }
+    } catch (e) {
+      const why = cancelled ? 'cancelled' : 'error';
+      batch.forEach((it) => { it.status = why; it.error = e.message; });
+      counts[why] = (counts[why] || 0) + batch.length;
+      if (!cancelled) errors.push(e.message);
+    }
     sent = base + batchSize;
+    repaint();
   }
-  current = '';
-  render(counts.error ? 'Upload finished with errors' : 'Upload complete');
-  if (!counts.error) setTimeout(() => (box.hidden = true), 5000);
+  items.filter((it) => it.status === 'waiting').forEach((it) => { it.status = 'cancelled'; counts.cancelled = (counts.cancelled || 0) + 1; });
+  finished = true;
+  title = cancelled ? 'Upload cancelled' : counts.error ? 'Upload finished with errors' : 'Upload complete';
+  card.classList.add(counts.error ? 'err' : 'ok');
+  $('[data-x]', card).setAttribute('aria-label', 'Hide'); $('[data-x]', card).title = 'Hide';
+  paint();
+  if (!counts.error && !cancelled) setTimeout(() => card.isConnected && card.remove_(), 6000);
   if (driveId) loadDriveNav(); else loadStats();
   if (!state.selected.size && viewer.hidden && !/^#\/settings/.test(location.hash)) route();
 }
-function xhrUpload(fd, onProgress) {
+function xhrUpload(fd, onProgress, onStart) {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
     x.open('POST', '/api/photos');
@@ -1585,6 +1742,8 @@ function xhrUpload(fd, onProgress) {
       reject(new Error(msg || 'Upload failed'));
     };
     x.onerror = () => reject(new Error('Network error'));
+    x.onabort = () => reject(new Error('Cancelled'));
+    onStart?.(x);
     x.send(fd);
   });
 }
