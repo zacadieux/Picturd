@@ -26,6 +26,9 @@ data class Drive(
     val access: Boolean? = null,
 )
 
+/** An album this person can add to (their own, or one shared with them that allows adding). */
+data class Album(val id: Long, val name: String, val sharedBy: String? = null)
+
 /** The few Picturd server calls the app makes itself. The gallery is the server's own web page. */
 object Api {
     val http: OkHttpClient = OkHttpClient.Builder()
@@ -107,8 +110,22 @@ object Api {
         }
     }
 
+    /** Albums this person can add to. */
+    fun albums(prefs: Prefs): List<Album> {
+        val arr = call(authed(prefs, "/api/albums").build()).getJSONArray("albums")
+        return (0 until arr.length()).map { arr.getJSONObject(it) }
+            .filter { it.optString("role", "owner") != "viewer" }
+            .map { Album(it.getLong("id"), it.getString("name"), if (it.optString("role") == "contributor") it.optString("owner_name").ifEmpty { "someone" } else null) }
+    }
+
+    fun createAlbum(prefs: Prefs, name: String): Album {
+        val body = JSONObject().put("name", name).toString().toRequestBody("application/json".toMediaTypeOrNull())
+        val j = call(authed(prefs, "/api/albums").post(body).build())
+        return Album(j.getLong("id"), j.getString("name"))
+    }
+
     /** Streams one file from the phone. Returns the server's status: added, duplicate, saved, unsupported or error. */
-    fun upload(prefs: Prefs, driveId: Long, cr: ContentResolver, uri: Uri, name: String, mime: String?, lastModified: Long, onBytes: (Long) -> Unit): Pair<String, String?> {
+    fun upload(prefs: Prefs, driveId: Long, cr: ContentResolver, uri: Uri, name: String, mime: String?, lastModified: Long, albumId: Long = 0, onBytes: (Long) -> Unit): Pair<String, String?> {
         val file = object : RequestBody() {
             override fun contentType() = (mime ?: "application/octet-stream").toMediaTypeOrNull()
             override fun contentLength() = -1L // the stream's length can differ from what MediaStore says
@@ -130,6 +147,7 @@ object Api {
             .addFormDataPart("backup", "1")
             .addFormDataPart("lastModified", lastModified.toString())
         if (driveId > 0) form.addFormDataPart("driveId", driveId.toString())
+        if (albumId > 0) form.addFormDataPart("albumId", albumId.toString())
         form.addFormDataPart("files", name, file)
         val j = call(authed(prefs, "/api/photos").post(form.build()).build())
         val r = j.getJSONArray("results").getJSONObject(0)

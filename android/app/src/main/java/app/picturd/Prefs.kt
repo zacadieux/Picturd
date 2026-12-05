@@ -61,6 +61,11 @@ class Prefs(context: Context) {
         get() = p.getLong("since", 0)
         set(v) = p.edit().putLong("since", v).apply()
 
+    /** Where "Share > Picturd" sent files last time: 0 = library, else a drive id. */
+    var lastUploadTarget: Long
+        get() = p.getLong("last_upload_target", 0)
+        set(v) = p.edit().putLong("last_upload_target", v).apply()
+
     // Status shown on the backup screen.
     var lastRun: Long
         get() = p.getLong("last_run", 0)

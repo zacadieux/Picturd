@@ -7,7 +7,7 @@ const { ingestFile, ingestToDrive, removePhotoFiles, derivativePath } = require(
 const drives = require('./drives');
 const { parseQuery } = require('./search');
 const auth = require('./auth');
-const { streamZip } = require('./zip');
+const { planZip, streamZip } = require('./zip');
 const dupes = require('./dupes');
 
 const PORT = +process.env.PORT || 3000;
@@ -609,13 +609,36 @@ function originalPath(p) {
   const src = db.prepare('SELECT path FROM sources WHERE id = ?').get(p.source_id);
   return src ? path.join(src.path, p.rel_path) : null;
 }
-async function sendZip(res, rows, filename) {
-  res.set({ 'Content-Type': 'application/zip', 'Cache-Control': 'no-store' });
-  res.attachment(filename);
+// Download progress: the page names each zip download with a random token, then asks
+// how far the server has got sending it. Works for any browser's own download and for
+// the Android download manager alike, since both just fetch the link.
+const zipProgress = new Map(); // `${userId}:${token}` -> { total, sent, count, done, error, at }
+const progressKey = (req, token) => (/^[A-Za-z0-9_-]{8,64}$/.test(String(token || '')) ? `${req.user.id}:${token}` : null);
+setInterval(() => { const old = Date.now() - 15 * 60e3; for (const [k, v] of zipProgress) if (v.at < old) zipProgress.delete(k); }, 60e3).unref();
+app.get('/api/downloads/:token', (req, res) => {
+  const p = zipProgress.get(progressKey(req, req.params.token));
+  if (!p) return res.json({ state: 'waiting' });
+  res.json({ state: p.error ? 'failed' : p.done ? 'done' : 'sending', total: p.total, sent: p.sent, count: p.count, skipped: p.skipped, error: p.error || undefined });
+});
+async function sendZip(req, res, rows, filename) {
   // taken_at is a naive local time: parse it as local so the zip shows the same clock time.
   const entries = rows.map((p) => ({ name: p.original_name || `item-${p.id}`, file: originalPath(p) || '', date: new Date(p.taken_at) }));
-  try { await streamZip(res, entries); res.end(); }
-  catch (e) { if (!/client went away/.test(e.message)) console.error('Zip download failed:', e.message); res.destroy(); }
+  const plan = await planZip(entries);
+  const key = progressKey(req, req.query.progress || req.body?.progress);
+  const prog = key ? { total: plan.size, sent: 0, count: plan.count, skipped: plan.skipped.length, done: false, error: null, at: Date.now() } : null;
+  if (key) zipProgress.set(key, prog);
+  res.set({ 'Content-Type': 'application/zip', 'Cache-Control': 'no-store', 'Content-Length': String(plan.size) });
+  res.attachment(filename);
+  try {
+    await streamZip(res, plan, prog && ((n) => { prog.sent = n; prog.at = Date.now(); }));
+    res.end();
+    if (prog) prog.done = true;
+  } catch (e) {
+    const gone = /client went away/.test(e.message);
+    if (!gone) console.error('Zip download failed:', e.message);
+    if (prog) { prog.error = gone ? 'The download was stopped' : e.message; prog.at = Date.now(); }
+    res.destroy();
+  }
 }
 const zipName = (name) => `${String(name).replace(/[\\/:]/g, '-').replace(/[*?"<>|\x00-\x1f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Picturd'}.zip`;
 // ids come from a form post (so the browser shows its own download progress) or JSON.
@@ -628,7 +651,7 @@ async function zipIds(req, res, raw) {
   const rows = ids.map((id) => st.get(id, req.user.id, req.user.id, req.user.id, req.user.id)).filter(Boolean)
     .sort((a, b) => (a.taken_at < b.taken_at ? -1 : a.taken_at > b.taken_at ? 1 : a.id - b.id));
   if (!rows.length) return res.status(404).json({ error: 'Not found' });
-  await sendZip(res, rows, zipName(`Picturd ${rows.length} ${rows.length === 1 ? 'item' : 'items'}`));
+  await sendZip(req, res, rows, zipName(`Picturd ${rows.length} ${rows.length === 1 ? 'item' : 'items'}`));
 }
 app.get('/api/albums/:id/zip', async (req, res) => {
   const a = albumRole(req, req.params.id)?.album;
@@ -636,7 +659,7 @@ app.get('/api/albums/:id/zip', async (req, res) => {
   const rows = db.prepare(`SELECT p.* FROM photos p JOIN album_photos ap ON ap.photo_id = p.id AND ap.album_id = ? JOIN albums a ON a.id = ap.album_id
     WHERE ${VISIBLE_TO('p', 'COALESCE(ap.added_by, a.user_id)')} ORDER BY p.taken_at, p.id LIMIT ${MAX_ZIP_ITEMS}`).all(a.id);
   if (!rows.length) return res.status(404).json({ error: 'This album is empty' });
-  await sendZip(res, rows, zipName(a.name));
+  await sendZip(req, res, rows, zipName(a.name));
 });
 
 // ---------- Media ----------

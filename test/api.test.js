@@ -273,6 +273,26 @@ test('download several items as a zip, and a whole album', async () => {
   assert.equal((await sam.req('GET', `/api/albums/${album.id}/zip`)).status, 404);
 });
 
+test('zip downloads have an exact size and report their progress', async () => {
+  const a = await makeJpeg('prog-a.jpg', { date: '2021:05:01 09:00:00', color: '#a3a' });
+  const b = await makeJpeg('prog-b.jpg', { date: '2021:05:02 09:00:00', color: '#3aa' });
+  const ids = (await zac.upload([a, b])).results.map((r) => r.photo.id);
+  const token = 'tok_abcdefgh123';
+  assert.equal((await zac.get(`/api/downloads/${token}`)).state, 'waiting');
+  const res = await zac.req('POST', '/api/photos/zip', new URLSearchParams({ ids: ids.join(','), progress: token }));
+  const buf = Buffer.from(await res.arrayBuffer());
+  assert.equal(+res.headers.get('content-length'), buf.length);
+  assert.equal(readZip(buf).length, 2);
+  const p = await zac.get(`/api/downloads/${token}`);
+  assert.equal(p.state, 'done'); assert.equal(p.total, buf.length); assert.equal(p.sent, buf.length); assert.equal(p.count, 2);
+  // Only the person downloading can see it.
+  assert.equal((await sam.get(`/api/downloads/${token}`)).state, 'waiting');
+  // GET (album and Android links) take the token in the query.
+  const g = await zac.req('GET', `/api/photos/zip?ids=${ids.join(',')}&progress=tok_second123`);
+  assert.equal(+g.headers.get('content-length'), (await g.arrayBuffer()).byteLength);
+  assert.equal((await zac.get('/api/downloads/tok_second123')).state, 'done');
+});
+
 test('shared albums: view only, then add; members leave; unsharing removes their items', async () => {
   const samId = (await zac.get('/api/people')).people.find((u) => u.username === 'sam').id;
   const a1 = await makeJpeg('share-1.jpg', { date: '2022:07:01 10:00:00', color: '#a63' });
