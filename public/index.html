@@ -132,6 +132,7 @@
       <button class="icon-btn" id="vFav" aria-label="Favorite (F)" title="Favorite (F)"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg></button>
       <button class="icon-btn" id="vAlbum" aria-label="Add to album" title="Add to album"><svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v10H3z M12 12v5 M9.5 14.5h5"/></svg></button>
       <a class="icon-btn" id="vDownload" aria-label="Download original" title="Download original"><svg viewBox="0 0 24 24"><path d="M12 4v12M6 10l6 6 6-6M4 20h16"/></svg></a>
+      <button class="icon-btn" id="vEdit" aria-label="Edit (E)" title="Edit (E)"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z M13.5 6.5l4 4"/></svg></button>
       <button class="icon-btn" id="vZoom" aria-label="Zoom (Z)" title="Zoom (Z)"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5M11 8.5v5M8.5 11h5"/></svg></button>
       <button class="icon-btn" id="vPlay" aria-label="Slideshow (S)" title="Slideshow (S)"><svg viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z"/></svg></button>
       <button class="icon-btn" id="vInfo" aria-label="Info (I)" title="Info (I)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg></button>
@@ -139,6 +140,36 @@
       <button class="icon-btn" id="vDelete" aria-label="Delete" title="Delete"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg></button>
     </div>
     <aside class="viewer-info" id="vInfoPanel" hidden></aside>
+  </div>
+
+  <div class="editor" id="editor" hidden>
+    <div class="ed-top">
+      <button class="btn ghost" id="edCancel">Cancel</button>
+      <div class="spacer"></div>
+      <button class="icon-btn" id="edCompare" title="Hold to compare with the original" aria-label="Compare with the original"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 3v18"/><path d="M12 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-7z" fill="currentColor" stroke="none" opacity=".35"/></svg></button>
+      <button class="btn ghost" id="edReset" disabled>Reset</button>
+      <button class="btn primary" id="edSave" disabled>Save copy</button>
+    </div>
+    <div class="ed-stage" id="edStage">
+      <div class="ed-frame" id="edFrame">
+        <canvas id="edCanvas"></canvas>
+        <div class="ed-crop" id="edCrop" hidden>
+          <div class="ed-box" id="edBox">
+            <i class="g1"></i><i class="g2"></i><i class="g3"></i><i class="g4"></i>
+            <b data-h="nw"></b><b data-h="n"></b><b data-h="ne"></b><b data-h="e"></b><b data-h="se"></b><b data-h="s"></b><b data-h="sw"></b><b data-h="w"></b>
+          </div>
+        </div>
+      </div>
+      <div class="ed-busy" id="edBusy" hidden><span class="spin"></span><span id="edBusyText">Loading…</span></div>
+    </div>
+    <div class="ed-panel">
+      <div class="ed-tools" id="edTools"></div>
+      <div class="ed-tabs" role="tablist">
+        <button data-tab="crop" class="on">Crop &amp; rotate</button>
+        <button data-tab="adjust">Adjust</button>
+        <button data-tab="filters">Filters</button>
+      </div>
+    </div>
   </div>
 
   <div class="dropzone" id="dropzone" hidden><div><svg viewBox="0 0 24 24"><path d="M12 16V4M6 10l6-6 6 6M4 20h16"/></svg>Drop photos and videos to upload</div></div>

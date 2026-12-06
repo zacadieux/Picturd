@@ -1,4 +1,5 @@
 // Picturd frontend: no build step, plain ES modules.
+import { normalizeEdits, isIdentity, applyColor, rotatedSize, FILTERS, ADJUSTMENTS } from './editmath.mjs';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $('#view');
@@ -1211,7 +1212,7 @@ function promptModal(title, placeholder, value = '', type = 'text') {
 function showShortcuts() {
   $('#modalBody').innerHTML = `<h2>Keyboard shortcuts</h2><div class="keys">
     <kbd>/</kbd><span>Search</span><kbd>u</kbd><span>Upload</span><kbd>Shift</kbd><span>+ click to select a range</span><kbd>Esc</kbd><span>Close viewer or clear selection</span>
-    <kbd>← →</kbd><span>Previous / next in viewer</span><kbd>Space</kbd><span>Play / pause video</span><kbd>i</kbd><span>Info panel</span><kbd>z</kbd><span>Zoom (or double-click, scroll, pinch)</span><kbd>s</kbd><span>Slideshow</span><kbd>Ctrl A</kbd><span>Select everything loaded</span><kbd>f</kbd><span>Favorite</span><kbd>Del</kbd><span>Move to trash</span><kbd>?</kbd><span>This list</span></div>
+    <kbd>← →</kbd><span>Previous / next in viewer</span><kbd>Space</kbd><span>Play / pause video</span><kbd>i</kbd><span>Info panel</span><kbd>z</kbd><span>Zoom (or double-click, scroll, pinch)</span><kbd>s</kbd><span>Slideshow</span><kbd>Ctrl A</kbd><span>Select everything loaded</span><kbd>e</kbd><span>Edit photo</span><kbd>f</kbd><span>Favorite</span><kbd>Del</kbd><span>Move to trash</span><kbd>?</kbd><span>This list</span></div>
     <div class="row"><button class="btn primary" data-close>Done</button></div>`;
   openModal();
   $('[data-close]', $('#modalBody')).onclick = closeModal;
@@ -1240,7 +1241,8 @@ function closeViewer(fromRoute) {
 }
 // Back button (or swipe back on a phone) closes the viewer. Stop the slideshow too, or it keeps running hidden.
 window.addEventListener('popstate', () => {
-  if (viewer.hidden) return;
+  if (editorPop()) return;
+  if (viewer.hidden || history.state?.viewer) return; // back from the editor to the viewer
   const dirty = vDirty; closeViewer(true);
   if (dirty) { vDirty = false; route(); }
 });
@@ -1249,6 +1251,7 @@ function showItem() {
   const p = state.photos[vIndex]; if (!p) return;
   resetZoom();
   $('#vZoom').hidden = p.media_type === 'video';
+  $('#vEdit').hidden = !editable(p);
   const isVideo = p.media_type === 'video';
   viewer.classList.toggle('video', isVideo);
   $('#vUnsupported').hidden = true;
@@ -1465,11 +1468,12 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (!$('#modal').hidden) { (modalEscape || closeModal)(); return; }
     if (!$('#datePop').hidden) { $('#datePop').hidden = true; return; }
+    if (!editor.hidden) return closeEditor();
     if (!viewer.hidden) { if (slideshow) return stopSlideshow(); if (zoom.s > 1) return resetZoom(); return closeViewer(); }
     if (state.selected.size) return clearSelection();
     return;
   }
-  if (!$('#modal').hidden || e.target.matches('input, textarea, select')) return;
+  if (!editor.hidden || !$('#modal').hidden || e.target.matches('input, textarea, select')) return;
   if (viewer.hidden) {
     if (e.key === '/') { e.preventDefault(); $('#searchInput').focus(); }
     else if ((e.ctrlKey || e.metaKey) && e.key === 'a' && state.photos.length && $('#groups')) { e.preventDefault(); state.photos.forEach((p) => state.selected.add(p.id)); syncSelection(); toast(`Selected ${plural(state.photos.length, 'item')}${state.next ? ' (scroll down to load more)' : ''}`); }
@@ -1487,6 +1491,7 @@ document.addEventListener('keydown', (e) => {
   else if ((e.key === '+' || e.key === '=') && vImg.hidden === false) zoomTo(Math.min(zoom.s * 1.5, 6));
   else if (e.key === '-' && vImg.hidden === false) zoomTo(zoom.s / 1.5);
   else if (e.key === 'f') $('#vFav').click();
+  else if (e.key === 'e' && editable(state.photos[vIndex])) openEditor();
   else if (e.key === 'Delete') $('#vDelete').click();
   else if (e.key === '?') showShortcuts();
 });
@@ -1781,3 +1786,280 @@ function emptyArt() {
 }
 
 boot();
+
+// ---------- Photo editor ----------
+// Crop, rotate, flip, light and color, filters. The preview is drawn here from the 2048px
+// preview image; on Save the server renders the same edits from the full-size original
+// (the color math is shared: editmath.mjs) and saves a new copy. The original never changes.
+const editor = $('#editor'), edCanvas = $('#edCanvas'), edFrame = $('#edFrame'), edBox = $('#edBox');
+const ED_MAX = 1400; // preview working size
+const ED_ICON = {
+  rotl: '<svg viewBox="0 0 24 24"><path d="M4 9a8 8 0 1 1 1.5 8M4 4v5h5"/></svg>',
+  rotr: '<svg viewBox="0 0 24 24"><path d="M20 9a8 8 0 1 0-1.5 8M20 4v5h-5"/></svg>',
+  fliph: '<svg viewBox="0 0 24 24"><path d="M12 3v18M9 7L4 17h5zM15 7l5 10h-5z"/></svg>',
+  flipv: '<svg viewBox="0 0 24 24"><path d="M3 12h18M7 9L17 4v5zM7 15l10 5v-5z"/></svg>',
+};
+const ed = { photo: null, base: null, geo: null, colored: null, edits: null, tab: 'crop', aspect: 'free', dirty: false, raf: 0, compare: false, saving: false };
+const blankEdits = () => normalizeEdits({});
+const edCrop = () => ed.edits.crop || { x: 0, y: 0, w: 1, h: 1 };
+const editable = (p) => !!p && p.media_type === 'image' && !state.trashMode;
+
+async function openEditor() {
+  const p = state.photos[vIndex];
+  if (!editable(p)) return;
+  stopSlideshow(); resetZoom();
+  Object.assign(ed, { photo: p, edits: blankEdits(), tab: 'crop', aspect: 'free', dirty: false, base: null, geo: null, colored: null, compare: false, saving: false });
+  editor.hidden = false;
+  history.pushState({ viewer: p.id, editor: true }, '');
+  edBusy('Loading…');
+  edSyncButtons(); edTabs();
+  const img = new Image();
+  img.src = `/media/preview/${p.id}?v=${p.v || ''}`;
+  try { await img.decode(); } catch { edBusy(null); toast("Couldn't load this photo for editing"); return closeEditor(); }
+  if (editor.hidden || ed.photo !== p) return;
+  const k = Math.min(1, ED_MAX / Math.max(img.naturalWidth, img.naturalHeight));
+  ed.base = document.createElement('canvas');
+  ed.base.width = Math.round(img.naturalWidth * k); ed.base.height = Math.round(img.naturalHeight * k);
+  ed.base.getContext('2d').drawImage(img, 0, 0, ed.base.width, ed.base.height);
+  edBusy(null);
+  edGeometry();
+}
+function edBusy(text) { $('#edBusy').hidden = !text; if (text) $('#edBusyText').textContent = text; }
+async function closeEditor(fromPop) {
+  if (editor.hidden) return;
+  if (ed.saving) return;
+  if (ed.dirty && !(await confirmModal('Discard your edits?', 'The photo stays as it was.', 'Discard', 'Keep editing'))) {
+    if (fromPop) history.pushState({ viewer: ed.photo.id, editor: true }, '');
+    return;
+  }
+  editor.hidden = true; ed.base = ed.geo = ed.colored = null;
+  if (!fromPop && history.state?.editor) history.back();
+}
+// Back button / swipe back: close the editor, not the viewer under it. Returns true if it did.
+function editorPop() { if (editor.hidden) return false; closeEditor(true); return true; }
+
+// Rotated and flipped, uncropped, uncolored.
+function edGeometry() {
+  if (!ed.base) return;
+  const { rotate, flipH, flipV } = ed.edits;
+  const [w, h] = rotatedSize(ed.base.width, ed.base.height, rotate);
+  const c = ed.geo || document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.translate(w / 2, h / 2); ctx.scale(flipH ? -1 : 1, flipV ? -1 : 1); ctx.rotate((rotate * Math.PI) / 180);
+  ctx.drawImage(ed.base, -ed.base.width / 2, -ed.base.height / 2);
+  ed.geo = c;
+  ed.geoData = ctx.getImageData(0, 0, w, h);
+  edColor();
+}
+// Light and color on top of the geometry, then draw.
+function edColor() {
+  if (!ed.geo) return;
+  const c = ed.colored || document.createElement('canvas');
+  c.width = ed.geo.width; c.height = ed.geo.height;
+  const data = new ImageData(new Uint8ClampedArray(ed.geoData.data), ed.geo.width, ed.geo.height);
+  c.getContext('2d').putImageData(applyColor(data, ed.edits), 0, 0);
+  ed.colored = c;
+  edDraw();
+  if (ed.tab === 'filters') edFilterThumbs();
+}
+const edSchedule = (fn) => { cancelAnimationFrame(ed.raf); ed.raf = requestAnimationFrame(fn); };
+
+// Fit the picture into the stage. In the crop tab it shows whole with the crop box on top;
+// otherwise just the cropped part.
+function edDraw() {
+  if (!ed.colored) return;
+  const src = ed.compare ? ed.base : ed.colored;
+  const cropping = ed.tab === 'crop' && !ed.compare;
+  const cr = ed.compare ? { x: 0, y: 0, w: 1, h: 1 } : edCrop();
+  const sw = cropping ? src.width : Math.max(1, Math.round(cr.w * src.width)), sh = cropping ? src.height : Math.max(1, Math.round(cr.h * src.height));
+  const sx = cropping ? 0 : Math.round(cr.x * src.width), sy = cropping ? 0 : Math.round(cr.y * src.height);
+  const stage = $('#edStage').getBoundingClientRect();
+  const pad = innerWidth <= 600 ? 40 : 48;
+  const k = Math.min((stage.width - pad) / sw, (stage.height - pad) / sh, 2);
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  edCanvas.style.width = `${Math.round(sw * k)}px`; edCanvas.style.height = `${Math.round(sh * k)}px`;
+  edCanvas.width = Math.round(sw * k * dpr); edCanvas.height = Math.round(sh * k * dpr);
+  const ctx = edCanvas.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, sx, sy, sw, sh, 0, 0, edCanvas.width, edCanvas.height);
+  $('#edCrop').hidden = !cropping;
+  if (cropping) edPlaceBox();
+}
+function edPlaceBox() {
+  const c = edCrop();
+  Object.assign(edBox.style, { left: `${c.x * 100}%`, top: `${c.y * 100}%`, width: `${c.w * 100}%`, height: `${c.h * 100}%` });
+}
+window.addEventListener('resize', () => { if (!editor.hidden) edSchedule(edDraw); });
+
+function edChanged(geometry) {
+  ed.dirty = !isIdentity(ed.edits);
+  edSyncButtons();
+  edSchedule(geometry ? edGeometry : edColor);
+}
+function edSyncButtons() {
+  $('#edSave').disabled = !ed.dirty || ed.saving;
+  $('#edReset').disabled = !ed.dirty || ed.saving;
+}
+
+// ----- Tools -----
+const ASPECTS = [['free', 'Free'], ['orig', 'Original'], ['1', 'Square'], ['4:3', '4:3'], ['3:2', '3:2'], ['16:9', '16:9']];
+function edTabs() {
+  $$('.ed-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === ed.tab));
+  const t = $('#edTools');
+  if (ed.tab === 'crop') {
+    t.innerHTML = `<div><div class="ed-row">
+        <button class="ed-tool" data-act="rotl">${ED_ICON.rotl}Left</button>
+        <button class="ed-tool" data-act="rotr">${ED_ICON.rotr}Right</button>
+        <button class="ed-tool${ed.edits.flipH ? ' on' : ''}" data-act="fliph">${ED_ICON.fliph}Flip</button>
+        <button class="ed-tool${ed.edits.flipV ? ' on' : ''}" data-act="flipv">${ED_ICON.flipv}Flip vertical</button>
+      </div><div class="ed-row">${ASPECTS.map(([k, l]) => `<button class="ed-chip${ed.aspect === k ? ' on' : ''}" data-aspect="${k}">${l}</button>`).join('')}</div></div>`;
+  } else if (ed.tab === 'adjust') {
+    t.innerHTML = `<div class="ed-col">${ADJUSTMENTS.map(([k, l]) => `<div class="ed-slider"><label for="edA-${k}" title="Double-click to reset">${l}</label>
+      <input type="range" id="edA-${k}" data-adj="${k}" min="-100" max="100" step="1" value="${ed.edits[k]}"><output>${fmtAdj(ed.edits[k])}</output></div>`).join('')}</div>`;
+  } else {
+    t.innerHTML = `<div class="ed-filters">${FILTERS.map(([k, l]) => `<button class="ed-filter${ed.edits.filter === k ? ' on' : ''}" data-filter="${k}"><canvas width="128" height="128"></canvas>${l}</button>`).join('')}</div>`;
+    edFilterThumbs();
+  }
+  edDraw();
+}
+const fmtAdj = (v) => (v > 0 ? `+${v}` : String(v));
+// Small previews of each filter, on the current crop with the current adjustments.
+function edFilterThumbs() {
+  if (!ed.geo) return;
+  const c = edCrop(), S = 128;
+  const side = Math.min(c.w * ed.geo.width, c.h * ed.geo.height);
+  const sx = c.x * ed.geo.width + (c.w * ed.geo.width - side) / 2, sy = c.y * ed.geo.height + (c.h * ed.geo.height - side) / 2;
+  const tmp = document.createElement('canvas'); tmp.width = tmp.height = S;
+  const tctx = tmp.getContext('2d', { willReadFrequently: true });
+  tctx.drawImage(ed.geo, sx, sy, side, side, 0, 0, S, S);
+  const src = tctx.getImageData(0, 0, S, S);
+  $$('.ed-filter').forEach((b) => {
+    const d = new ImageData(new Uint8ClampedArray(src.data), S, S);
+    b.querySelector('canvas').getContext('2d').putImageData(applyColor(d, { ...ed.edits, filter: b.dataset.filter }), 0, 0);
+  });
+}
+
+$('.ed-tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b && b.dataset.tab !== ed.tab) { ed.tab = b.dataset.tab; edTabs(); } });
+$('#edTools').addEventListener('click', (e) => {
+  const act = e.target.closest('[data-act]')?.dataset.act, asp = e.target.closest('[data-aspect]')?.dataset.aspect, fil = e.target.closest('[data-filter]')?.dataset.filter;
+  const E = ed.edits, c = edCrop();
+  if (act === 'rotl' || act === 'rotr') {
+    // Turning the picture turns the crop box with it. Flips applied before a turn swap axes.
+    const cw = act === 'rotr';
+    E.rotate = (E.rotate + (cw ? 90 : 270)) % 360;
+    [E.flipH, E.flipV] = E.flipH !== E.flipV ? [E.flipV, E.flipH] : [E.flipH, E.flipV];
+    if (E.crop) E.crop = cw ? { x: 1 - c.y - c.h, y: c.x, w: c.h, h: c.w } : { x: c.y, y: 1 - c.x - c.w, w: c.h, h: c.w };
+    edChanged(true); edTabs(); return;
+  }
+  if (act === 'fliph' || act === 'flipv') {
+    if (act === 'fliph') { E.flipH = !E.flipH; if (E.crop) E.crop = { ...c, x: 1 - c.x - c.w }; }
+    else { E.flipV = !E.flipV; if (E.crop) E.crop = { ...c, y: 1 - c.y - c.h }; }
+    edChanged(true); edTabs(); return;
+  }
+  if (asp) { ed.aspect = asp; edApplyAspect(); edTabs(); return; }
+  if (fil) { E.filter = fil; $$('.ed-filter').forEach((b) => b.classList.toggle('on', b.dataset.filter === fil)); edChanged(false); }
+});
+$('#edTools').addEventListener('input', (e) => {
+  const k = e.target.dataset?.adj; if (!k) return;
+  ed.edits[k] = +e.target.value; e.target.nextElementSibling.textContent = fmtAdj(+e.target.value);
+  edChanged(false);
+});
+$('#edTools').addEventListener('dblclick', (e) => {
+  const s = e.target.closest('.ed-slider'); if (!s) return;
+  const input = $('input', s); input.value = 0; input.dispatchEvent(new Event('input', { bubbles: true }));
+});
+
+// Width / height of the chosen aspect, in crop fractions (the picture isn't square).
+function edAspect() {
+  if (ed.aspect === 'free' || !ed.geo) return null;
+  const W = ed.geo.width, H = ed.geo.height;
+  let r = ed.aspect === 'orig' ? W / H : ed.aspect === '1' ? 1 : ed.aspect.split(':').reduce((a, b) => a / b);
+  if (ed.aspect !== 'orig' && ed.aspect !== '1' && H > W) r = 1 / r; // follow the picture's orientation
+  return r * (H / W);
+}
+// Largest box of the chosen shape, centered on the current one.
+function edApplyAspect() {
+  const a = edAspect(); if (!a) return;
+  const c = edCrop(), cx = c.x + c.w / 2, cy = c.y + c.h / 2;
+  let w = c.w, h = w / a;
+  if (h > c.h) { h = c.h; w = h * a; }
+  if (ed.aspect !== 'free' && !ed.edits.crop) { w = 1; h = w / a; if (h > 1) { h = 1; w = a; } }
+  let x = Math.min(Math.max(0, cx - w / 2), 1 - w), y = Math.min(Math.max(0, cy - h / 2), 1 - h);
+  ed.edits.crop = { x, y, w, h };
+  edCropDone();
+}
+function edCropDone() { ed.edits = normalizeEdits(ed.edits); edPlaceBox(); edChanged(false); }
+
+// Drag the crop box, or its corners and edges. Pointer events cover mouse, touch and pen.
+let edDrag = null;
+edBox.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  edDrag = { h: e.target.dataset.h || 'move', x: e.clientX, y: e.clientY, c: { ...edCrop() }, r: edFrame.getBoundingClientRect() };
+  edBox.setPointerCapture(e.pointerId);
+});
+edBox.addEventListener('pointermove', (e) => {
+  if (!edDrag) return;
+  const { h, c, r } = edDrag, dx = (e.clientX - edDrag.x) / r.width, dy = (e.clientY - edDrag.y) / r.height;
+  const MIN = 0.04;
+  let { x, y, w, h: hh } = c;
+  if (h === 'move') { x = Math.min(Math.max(0, c.x + dx), 1 - c.w); y = Math.min(Math.max(0, c.y + dy), 1 - c.h); }
+  else {
+    let l = c.x, t = c.y, rr = c.x + c.w, b = c.y + c.h;
+    if (h.includes('w')) l = Math.min(Math.max(0, l + dx), rr - MIN);
+    if (h.includes('e')) rr = Math.max(Math.min(1, rr + dx), l + MIN);
+    if (h.includes('n')) t = Math.min(Math.max(0, t + dy), b - MIN);
+    if (h.includes('s')) b = Math.max(Math.min(1, b + dy), t + MIN);
+    const a = edAspect();
+    if (a) {
+      // Keep the shape: size follows the dragged side, anchored on the opposite side.
+      let nw = rr - l, nh = b - t;
+      if (h === 'n' || h === 's') nw = nh * a; else if (h === 'e' || h === 'w') nh = nw / a; else if (nw / nh > a) nh = nw / a; else nw = nh * a;
+      const ax = h.includes('w') ? c.x + c.w : h.includes('e') ? c.x : c.x + c.w / 2;
+      const ay = h.includes('n') ? c.y + c.h : h.includes('s') ? c.y : c.y + c.h / 2;
+      const maxW = h.includes('w') ? ax : h.includes('e') ? 1 - ax : 2 * Math.min(ax, 1 - ax);
+      const maxH = h.includes('n') ? ay : h.includes('s') ? 1 - ay : 2 * Math.min(ay, 1 - ay);
+      const k = Math.min(1, maxW / nw, maxH / nh); nw *= k; nh *= k;
+      l = h.includes('w') ? ax - nw : h.includes('e') ? ax : ax - nw / 2;
+      t = h.includes('n') ? ay - nh : h.includes('s') ? ay : ay - nh / 2;
+      rr = l + nw; b = t + nh;
+    }
+    x = l; y = t; w = rr - l; hh = b - t;
+  }
+  ed.edits.crop = { x, y, w, h: hh };
+  edPlaceBox();
+});
+const edDragEnd = () => { if (edDrag) { edDrag = null; edCropDone(); } };
+edBox.addEventListener('pointerup', edDragEnd);
+edBox.addEventListener('pointercancel', edDragEnd);
+
+// Hold to see the original.
+const edCompare = (on) => { if (ed.compare === on || !ed.base) return; ed.compare = on; edDraw(); };
+$('#edCompare').addEventListener('pointerdown', (e) => { e.preventDefault(); edCompare(true); });
+['pointerup', 'pointerleave', 'pointercancel'].forEach((t) => $('#edCompare').addEventListener(t, () => edCompare(false)));
+$('#edCompare').addEventListener('contextmenu', (e) => e.preventDefault());
+
+$('#edReset').onclick = () => { ed.edits = blankEdits(); ed.aspect = 'free'; edChanged(true); edTabs(); };
+$('#edCancel').onclick = () => closeEditor();
+$('#vEdit').onclick = () => openEditor();
+$('#edSave').onclick = async () => {
+  if (!ed.dirty || ed.saving) return;
+  const p = ed.photo;
+  ed.saving = true; edSyncButtons(); edBusy('Saving a copy…');
+  try {
+    const r = await api(`/api/photos/${p.id}/edit`, { method: 'POST', body: { edits: ed.edits } });
+    ed.dirty = false; ed.saving = false; edBusy(null);
+    await closeEditor();
+    // The copy sorts right before the original (same date, newer): show it in the viewer.
+    if (r.photo && !state.photos.some((x) => x.id === r.photo.id)) {
+      const at = state.photos.indexOf(p);
+      if (at >= 0) { state.photos.splice(at, 0, r.photo); state.byId?.set(r.photo.id, r.photo); vIndex = at; }
+    } else if (r.photo) vIndex = state.photos.findIndex((x) => x.id === r.photo.id);
+    vDirty = true; showItem(); loadStats();
+    toast(r.status === 'duplicate' ? 'You already saved this exact edit' : r.saved_to?.drive ? `Saved a copy next to the original on ${r.saved_to.drive}` : 'Saved an edited copy. The original is unchanged.');
+  } catch (e) {
+    ed.saving = false; edBusy(null); edSyncButtons();
+    toast(e.message || "Couldn't save the edit");
+  }
+};
