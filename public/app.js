@@ -284,7 +284,7 @@ async function renderMediaView(params, opts = {}) {
   $('.skeleton')?.remove();
   if (!state.photos.length) {
     $('#groups').innerHTML = `<div class="empty"><div class="art">${emptyArt()}</div><h2>${esc(opts.emptyTitle)}</h2><div>${esc(opts.emptyText)}</div>
-      ${opts.upload ? `<button class="btn primary" onclick="document.getElementById('fileInput').click()">${ICON.plus}Upload</button>` : ''}</div>`;
+      ${opts.upload ? `<button class="btn primary" onclick="pickUpload()">${ICON.plus}Upload</button>` : ''}</div>`;
     return;
   }
   if (!opts.title && !opts.head) {}
@@ -686,7 +686,7 @@ async function renderAlbum(id) {
     const name = await promptModal('Rename album', 'Album name', album.name);
     if (name && name !== album.name) { await api(`/api/albums/${id}`, { method: 'PATCH', body: { name } }); route(); }
   };
-  if (canAdd) $('#albumAdd').onclick = () => $('#fileInput').click();
+  if (canAdd) $('#albumAdd').onclick = () => pickUpload(album.id);
   if ($('#albumZip')) $('#albumZip').onclick = () => downloadAlbum(album);
   if (owner) $('#albumShare').onclick = () => shareModal(album);
   if ($('#albumMembers')) $('#albumMembers').onclick = () => shareModal(album);
@@ -1473,7 +1473,7 @@ document.addEventListener('keydown', (e) => {
   if (viewer.hidden) {
     if (e.key === '/') { e.preventDefault(); $('#searchInput').focus(); }
     else if ((e.ctrlKey || e.metaKey) && e.key === 'a' && state.photos.length && $('#groups')) { e.preventDefault(); state.photos.forEach((p) => state.selected.add(p.id)); syncSelection(); toast(`Selected ${plural(state.photos.length, 'item')}${state.next ? ' (scroll down to load more)' : ''}`); }
-    else if (e.key === 'u') $('#fileInput').click();
+    else if (e.key === 'u') pickUpload();
     else if (e.key === '?') showShortcuts();
     return;
   }
@@ -1506,6 +1506,17 @@ $('#scrim').onclick = () => document.body.classList.remove('nav-open');
 
 // ---------- Upload ----------
 $('#fileInput').onchange = (e) => { uploadFiles([...e.target.files]); e.target.value = ''; };
+// In the Android app, Upload opens the app's own upload page with the phone's photo picker:
+// the WebView's file picker didn't hand files back on some phones.
+const nativeUpload = () => !!phoneApp && typeof phoneApp.upload === 'function';
+function pickUpload(albumId) {
+  if (nativeUpload()) return phoneApp.upload(String(albumId || (/^#\/album\//.test(location.hash) && state.album?.role !== 'viewer' ? state.album?.id || '' : '')));
+  $('#fileInput').click();
+}
+window.pickUpload = pickUpload;
+$('.upload-btn').addEventListener('click', (e) => { if (nativeUpload()) { e.preventDefault(); pickUpload(); } });
+// The app calls this when an upload from its upload page finishes.
+window.picturdRefresh = () => { if (state.user) route(); };
 let dragDepth = 0;
 const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
 window.addEventListener('dragenter', (e) => { if (!hasFiles(e) || !state.user) return; e.preventDefault(); dragDepth++; $('#dropzone').hidden = false; });
