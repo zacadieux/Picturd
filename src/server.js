@@ -327,7 +327,8 @@ function publicPhoto(p) {
   const { sha256, stored_name, user_id, file_mtime, fav, favorite, qhash, phash, deleted_by, ...rest } = p;
   // v changes whenever the file does (drive rescans), so cached thumbnails refresh.
   // drive_writable: an admin can delete this drive file through Picturd.
-  return { ...rest, favorite: !!(fav ?? favorite), read_only: !!p.source_id, drive_writable: p.source_id ? driveWritable(p.source_id) : undefined, v: sha256 ? sha256.slice(0, 10) : undefined };
+  // owner_id: who uploaded it (null for drive items), so the page offers delete and date edits only to them.
+  return { ...rest, owner_id: user_id ?? null, favorite: !!(fav ?? favorite), read_only: !!p.source_id, drive_writable: p.source_id ? driveWritable(p.source_id) : undefined, v: sha256 ? sha256.slice(0, 10) : undefined };
 }
 // A user sees their own uploads plus everything on drives they've been given access to.
 const VISIBLE = `(p.user_id = ? OR p.source_id IN (${ACCESSIBLE_SOURCES}))`;
@@ -342,7 +343,9 @@ const VISIBLE_TO = (alias, who) => `${alias}.deleted_at IS NULL AND (${alias}.us
   JOIN sources s2 ON s2.id = sa.source_id WHERE sa.user_id = ${who} AND s2.enabled = 1))`;
 const ALBUM_VISIBLE = `EXISTS (SELECT 1 FROM album_photos apv JOIN albums av ON av.id = apv.album_id WHERE apv.photo_id = p.id
   AND (av.user_id = ? OR av.id IN (SELECT album_id FROM album_shares WHERE user_id = ?)) AND ${VISIBLE_TO('p', 'COALESCE(apv.added_by, av.user_id)')})`;
-const visiblePhoto = (req, id) => db.prepare(`${PHOTO_SELECT} WHERE p.id = ? AND (${VISIBLE} OR ${ALBUM_VISIBLE})`).get(req.user.id, +id, req.user.id, req.user.id, req.user.id, req.user.id);
+// Prepared once: every thumbnail, preview and original request runs it.
+const visiblePhotoStmt = db.prepare(`${PHOTO_SELECT} WHERE p.id = ? AND (${VISIBLE} OR ${ALBUM_VISIBLE})`);
+const visiblePhoto = (req, id) => visiblePhotoStmt.get(req.user.id, +id, req.user.id, req.user.id, req.user.id, req.user.id);
 // Your role in an album: 'owner', 'contributor' (can add) or 'viewer'; null if you can't see it.
 function albumRole(req, id) {
   const a = db.prepare('SELECT * FROM albums WHERE id = ?').get(+id);
