@@ -20,7 +20,6 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -38,27 +37,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var prefs: Prefs
     private lateinit var web: WebView
     private lateinit var root: FrameLayout
-    private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var fullscreen: View? = null
     private var lastReload = 0L
 
-    private val pickFiles = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        fileCallback?.onReceiveValue(pickedUris(r.resultCode, r.data))
-        fileCallback = null
-    }
-
-    /**
-     * The files the picker returned. FileChooserParams.parseResult only reads Intent.data, but
-     * pickers that allow several files (the Android photo picker, Google Photos, Files) return
-     * them in ClipData and leave data empty, even for a single file. Reading only data dropped
-     * the pick, so the page never saw a file.
-     */
-    private fun pickedUris(resultCode: Int, data: Intent?): Array<Uri>? {
-        if (resultCode != RESULT_OK || data == null) return null
-        val uris = mutableListOf<Uri>()
-        data.clipData?.let { clip -> for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let(uris::add) }
-        data.data?.let { if (it !in uris) uris.add(it) }
-        return if (uris.isEmpty()) null else uris.toTypedArray()
+    /** The upload page: the phone's photo picker, then where the files go, then their progress. */
+    private fun openUpload(albumId: Long) {
+        startActivity(Intent(this, UploadActivity::class.java)
+            .setAction(UploadActivity.ACTION_UPLOAD)
+            .putExtra(UploadActivity.EXTRA_ALBUM, albumId))
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -98,15 +84,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
         web.webChromeClient = object : WebChromeClient() {
+            // Any file input on the page (an older server's Upload button) opens the app's upload page instead.
             override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
-                fileCallback?.onReceiveValue(null)
-                fileCallback = callback
-                val intent = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("*/*")
-                    .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
-                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
-                return try { pickFiles.launch(Intent.createChooser(intent, "Choose photos or videos")); true }
-                catch (e: ActivityNotFoundException) { fileCallback = null; false }
+                callback.onReceiveValue(null)
+                openUpload(0L)
+                return true
             }
             // Full-screen video.
             override fun onShowCustomView(view: View, callback: CustomViewCallback) {
@@ -189,9 +171,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface fun openBackup() = runOnUiThread { startActivity(Intent(this@MainActivity, BackupActivity::class.java)) }
         /** The page's Upload button: open the native upload page, which starts with the photo picker. */
         @JavascriptInterface fun upload(albumId: String) = runOnUiThread {
-            startActivity(Intent(this@MainActivity, UploadActivity::class.java)
-                .setAction(UploadActivity.ACTION_UPLOAD)
-                .putExtra(UploadActivity.EXTRA_ALBUM, albumId.toLongOrNull() ?: 0L))
+            openUpload(albumId.toLongOrNull() ?: 0L)
         }
         @JavascriptInterface fun download(url: String) = runOnUiThread {
             if (url.startsWith(prefs.server + "/")) download(url, null, "application/zip")
