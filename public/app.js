@@ -1630,7 +1630,13 @@ function trackDownload(token, label) {
 }
 
 const STATUS_TEXT = { added: 'Added', restored: 'Restored from trash', duplicate: 'Already there', saved: 'Saved on drive', unsupported: 'Not supported', error: 'Failed', cancelled: 'Cancelled' };
+// Some phone pickers hand over files without an extension (just "1000012345"): name them from their type.
+const EXT_FOR = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/tiff': 'tif', 'image/avif': 'avif',
+  'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm', 'video/x-matroska': 'mkv', 'video/3gpp': '3gp', 'video/mpeg': 'mpg', 'video/x-msvideo': 'avi' };
+const withExt = (f) => (/\.[a-z0-9]{2,5}$/i.test(f.name) || !EXT_FOR[f.type] ? f
+  : new File([f], `${f.name || 'upload'}.${EXT_FOR[f.type]}`, { type: f.type, lastModified: f.lastModified }));
 async function uploadFiles(files) {
+  files = files.map(withExt);
   const ok = files.filter((f) => ACCEPT.test(f.name));
   const skipped = files.length - ok.length;
   if (!ok.length) return toast(skipped ? 'Those files aren\'t supported. Picturd takes JPEG, PNG, WebP, GIF, TIFF, AVIF, MP4, MOV, WebM and MKV.' : 'No files');
