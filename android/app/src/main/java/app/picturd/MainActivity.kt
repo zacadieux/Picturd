@@ -43,8 +43,22 @@ class MainActivity : AppCompatActivity() {
     private var lastReload = 0L
 
     private val pickFiles = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
+        fileCallback?.onReceiveValue(pickedUris(r.resultCode, r.data))
         fileCallback = null
+    }
+
+    /**
+     * The files the picker returned. FileChooserParams.parseResult only reads Intent.data, but
+     * pickers that allow several files (the Android photo picker, Google Photos, Files) return
+     * them in ClipData and leave data empty, even for a single file. Reading only data dropped
+     * the pick, so the page never saw a file.
+     */
+    private fun pickedUris(resultCode: Int, data: Intent?): Array<Uri>? {
+        if (resultCode != RESULT_OK || data == null) return null
+        val uris = mutableListOf<Uri>()
+        data.clipData?.let { clip -> for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let(uris::add) }
+        data.data?.let { if (it !in uris) uris.add(it) }
+        return if (uris.isEmpty()) null else uris.toTypedArray()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
