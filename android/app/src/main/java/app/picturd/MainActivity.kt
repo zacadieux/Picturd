@@ -131,6 +131,14 @@ class MainActivity : AppCompatActivity() {
         })
 
         if (savedInstanceState != null) web.restoreState(savedInstanceState) else web.loadUrl(prefs.server + "/")
+        // When an upload from the upload page finishes, show the new photos.
+        lifecycleScope.launch {
+            var wasRunning = Uploads.state.value.running
+            Uploads.state.collect { st ->
+                if (wasRunning && !st.running) web.evaluateJavascript("window.picturdRefresh && window.picturdRefresh()", null)
+                wasRunning = st.running
+            }
+        }
         Backup.schedule(this)
         // First time: go straight to backup setup.
         if (savedInstanceState == null && !prefs.configured) startActivity(Intent(this, BackupActivity::class.java))
@@ -179,6 +187,12 @@ class MainActivity : AppCompatActivity() {
     /** Called from the web page (window.PicturdApp). */
     inner class Bridge {
         @JavascriptInterface fun openBackup() = runOnUiThread { startActivity(Intent(this@MainActivity, BackupActivity::class.java)) }
+        /** The page's Upload button: open the native upload page, which starts with the photo picker. */
+        @JavascriptInterface fun upload(albumId: String) = runOnUiThread {
+            startActivity(Intent(this@MainActivity, UploadActivity::class.java)
+                .setAction(UploadActivity.ACTION_UPLOAD)
+                .putExtra(UploadActivity.EXTRA_ALBUM, albumId.toLongOrNull() ?: 0L))
+        }
         @JavascriptInterface fun download(url: String) = runOnUiThread {
             if (url.startsWith(prefs.server + "/")) download(url, null, "application/zip")
         }

@@ -15,6 +15,8 @@ import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
@@ -33,10 +35,22 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * "Share > Picturd": the person picks where the shared photos and videos go (their library
- * or a drive, and optionally an album), then watches each file upload.
+ * The upload page. Opened by "Share > Picturd", or by the gallery's Upload button (ACTION_UPLOAD),
+ * which first opens the phone's photo picker here. The person picks where the photos and videos
+ * go (their library or a drive, and optionally an album), then watches each file upload.
  */
 class UploadActivity : AppCompatActivity() {
+    companion object {
+        const val ACTION_UPLOAD = "app.picturd.action.UPLOAD"
+        /** Album to preselect, when Upload was tapped inside an album. */
+        const val EXTRA_ALBUM = "album"
+    }
+    private var presetAlbum = 0L
+    // The phone's own photo picker. Older phones get the documents picker instead.
+    private val pickMedia = registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
+        if (uris.isEmpty()) { if (Uploads.state.value.items.isEmpty()) finish() } else take(uris)
+    }
+
     private lateinit var prefs: Prefs
     private var files: List<SharedFile> = emptyList()
     private var skipped = 0
@@ -76,7 +90,8 @@ class UploadActivity : AppCompatActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) { Uploads.state.collect { if (it.items.isNotEmpty()) showProgress(it) } }
         }
-        handle(intent)
+        // Coming back after Android recreated the screen: the picker's answer still arrives, so don't open it twice.
+        if (savedInstanceState == null || intent.action != ACTION_UPLOAD) handle(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -86,6 +101,17 @@ class UploadActivity : AppCompatActivity() {
     }
 
     private fun handle(intent: Intent) {
+        if (intent.action == ACTION_UPLOAD) {
+            presetAlbum = intent.getLongExtra(EXTRA_ALBUM, 0L)
+            if (Uploads.state.value.running) {
+                Toast.makeText(this, "Wait for the current upload to finish, then upload again.", Toast.LENGTH_LONG).show()
+                return
+            }
+            Uploads.clear()
+            pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+            return
+        }
+        presetAlbum = 0L
         val shared = sharedUris(intent)
         // Opened from the notification, or shared again while an upload runs: show the upload.
         if (shared.isEmpty() || Uploads.state.value.running) {
@@ -103,7 +129,12 @@ class UploadActivity : AppCompatActivity() {
                 .show()
             return
         }
-        val all = Uploads.describe(this, shared)
+        take(shared)
+    }
+
+    /** Files to upload, from a share or the picker: next, ask where they go. */
+    private fun take(uris: List<Uri>) {
+        val all = Uploads.describe(this, uris)
         files = all.filter { f -> f.mime?.let { it.startsWith("image/") || it.startsWith("video/") } ?: true }
         skipped = all.size - files.size
         if (files.isEmpty()) {
@@ -190,6 +221,7 @@ class UploadActivity : AppCompatActivity() {
         val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels)
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
         albumSpinner.adapter = adapter
+        albums.indexOfFirst { it.id == presetAlbum }.takeIf { it >= 0 }?.let { albumSpinner.setSelection(it + 1) }
         val box = findViewById<TextInputLayout>(R.id.newAlbumBox)
         albumSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
