@@ -330,4 +330,4 @@ async function ingestToDrive(srcPath, originalName, { source, username, mtime, k
   }
 }
 
-module.exports = { ingestFile, ingestToDrive, DRIVE_UPLOAD_DIR, indexDriveFile, isSupported, mediaType, removePhotoFiles, removeDerivatives, derivativePath, IMAGE_EXT, VIDEO_EXT };
+module.exports = { ingestFile, ingestToDrive, DRIVE_UPLOAD_DIR, pickDriveName, moveInto, safeName, readExif, indexDriveFile, isSupported, mediaType, removePhotoFiles, removeDerivatives, derivativePath, IMAGE_EXT, VIDEO_EXT };

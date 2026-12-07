@@ -3,7 +3,8 @@ const fs = require('fs');
 const express = require('express');
 const multer = require('multer');
 const { db, DIRS } = require('./db');
-const { ingestFile, ingestToDrive, removePhotoFiles, derivativePath } = require('./ingest');
+const { ingestFile, ingestToDrive, removePhotoFiles, derivativePath, indexDriveFile, pickDriveName, moveInto } = require('./ingest');
+const { renderEdited } = require('./edit');
 const drives = require('./drives');
 const { parseQuery } = require('./search');
 const auth = require('./auth');
@@ -497,6 +498,59 @@ app.patch('/api/photos/:id', (req, res) => {
   res.json(publicPhoto(visiblePhoto(req, p.id)));
 });
 
+// Save an edited copy. The original is never changed. A drive photo's copy goes next to it
+// when this person may write to that drive (an admin, or a drive that takes uploads);
+// anything else goes into their own library. The copy keeps the date, place and camera,
+// and joins the albums of yours the original is in. With replace, the original then moves to the trash.
+app.post('/api/photos/:id/edit', async (req, res) => {
+  const p = visiblePhoto(req, req.params.id);
+  if (!p || p.deleted_at) return res.status(404).json({ error: 'Not found' });
+  if (p.media_type !== 'image') return res.status(400).json({ error: 'Only photos can be edited' });
+  const src = originalPath(p);
+  if (!src || !fs.existsSync(src)) return res.status(409).json({ error: "The original file isn't available. Is its drive connected?" });
+  let out;
+  try { out = await renderEdited(src, p, req.body?.edits); }
+  catch (e) { return res.status(e.status || 500).json({ error: e.status ? e.message : `Couldn't edit this photo: ${e.message}` }); }
+
+  let source = null;
+  if (p.source_id && req.body?.saveTo !== 'library') {
+    const s = db.prepare(`SELECT * FROM sources WHERE id = ? AND enabled = 1 AND id IN (${ACCESSIBLE_SOURCES})`).get(p.source_id, req.user.id);
+    if (s && (req.user.is_admin || s.allow_uploads) && fs.existsSync(s.path) && writable(path.join(s.path, path.dirname(p.rel_path)))) source = s;
+  }
+  let id, status = 'added';
+  try {
+    if (source) {
+      const { rel, same } = await pickDriveName(out.tmp, source, path.dirname(p.rel_path), out.name);
+      const dest = path.join(source.path, rel);
+      const existing = same && db.prepare('SELECT id FROM photos WHERE source_id = ? AND rel_path = ?').get(source.id, rel);
+      if (existing) { fs.rmSync(out.tmp, { force: true }); id = existing.id; status = 'duplicate'; }
+      else {
+        if (same) fs.rmSync(out.tmp, { force: true }); else moveInto(out.tmp, dest);
+        id = await indexDriveFile(source.id, source.path, rel, fs.statSync(dest));
+      }
+      writableCache.delete(source.id);
+    } else {
+      const r = await ingestFile(out.tmp, out.name, { userId: req.user.id, move: true });
+      if (r.status === 'error') throw new Error(r.error);
+      id = r.photo.id; status = r.status;
+    }
+  } catch (e) {
+    fs.rmSync(out.tmp, { force: true });
+    return res.status(500).json({ error: `Couldn't save the edited copy: ${e.message}` });
+  }
+  // What Picturd knows about the original wins over what the copy's file says.
+  db.prepare(`UPDATE photos SET taken_at = @taken_at, taken_at_source = @taken_at_source, camera = @camera, lens = @lens, iso = @iso,
+    aperture = @aperture, exposure = @exposure, focal_length = @focal_length, latitude = @latitude, longitude = @longitude WHERE id = @id`).run({ ...p, id });
+  const addAlbum = db.prepare('INSERT OR IGNORE INTO album_photos (album_id, photo_id, added_by) VALUES (?, ?, NULL)');
+  for (const a of db.prepare('SELECT a.id FROM albums a JOIN album_photos ap ON ap.album_id = a.id WHERE ap.photo_id = ? AND a.user_id = ?').all(p.id, req.user.id)) addAlbum.run(a.id, id);
+  if (source) drives.syncAutoAlbums(source.id);
+  // replace: the original goes to the trash (restorable for TRASH_DAYS), for what you may delete.
+  let replaced = false;
+  if (req.body?.replace === true && id !== p.id && ownedIds(req, [p.id]).length) { trashIds([p.id], req.user.id); replaced = true; }
+  const saved = visiblePhoto(req, id);
+  res.json({ status, replaced, trash_days: TRASH_DAYS, photo: publicPhoto(saved), saved_to: source ? { drive: source.name, path: saved.rel_path } : { library: true } });
+});
+
 app.post('/api/photos/bulk', (req, res) => {
   const action = req.body.action;
   if (action === 'delete') {
@@ -809,7 +863,7 @@ const INDEX_HTML = fs.readFileSync(path.join(PUBLIC, 'index.html'), 'utf8')
   .replace('src="/app.js"', `src="/app.js?v=${VERSION}"`);
 app.use(express.static(PUBLIC, {
   index: false,
-  setHeaders: (res, file) => res.set('Cache-Control', /\.(js|css)$/.test(file) ? 'no-cache' : 'public, max-age=3600'),
+  setHeaders: (res, file) => res.set('Cache-Control', /\.(m?js|css)$/.test(file) ? 'no-cache' : 'public, max-age=3600'),
 }));
 app.get(/^\/(?!api|media).*/, (req, res) => res.set('Cache-Control', 'no-cache').type('html').send(INDEX_HTML));
 
