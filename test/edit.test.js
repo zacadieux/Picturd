@@ -100,6 +100,34 @@ test('no edits, videos and invisible photos are refused', async () => {
   assert.equal((await sam.call('POST', `/api/photos/${photo.id}/edit`, { edits: { rotate: 90 } })).status, 404);
 });
 
+test('straighten keeps a full frame; vignette darkens corners; shadows lift darks', async () => {
+  const r = await admin.call('POST', `/api/photos/${photo.id}/edit`, { edits: { straighten: 10, vignette: 80, shadows: 60, sharpness: 50 } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const { width, height } = r.body.photo;
+  // 400x200 turned 10 degrees: shrinks by cos + 2 sin, about 1.33.
+  assert.ok(Math.abs(width - 300) <= 2 && Math.abs(height - 150) <= 2, `${width}x${height}`);
+  const out = (await admin.call('GET', `/media/original/${r.body.photo.id}`)).buf;
+  const corner = await pixel(out, 2, 2), mid = await pixel(out, 60, 75);
+  assert.ok(corner[0] < mid[0] * 0.6, `corner darker (${corner} vs ${mid})`);
+  assert.ok(corner.some((v) => v > 0) || mid[0] > 150, 'no empty corners');
+});
+
+test('replace: the copy is saved and the original goes to the trash; only for what you may delete', async () => {
+  const f = path.join(tmp, 'rep.jpg');
+  await twoTone(f, { IFD2: { DateTimeOriginal: '2022:02:02 10:00:00' } });
+  const fd = new FormData(); fd.append('files', new Blob([fs.readFileSync(f)]), 'rep.jpg');
+  const orig = (await admin.call('POST', '/api/photos', fd)).body.results[0].photo;
+  const r = await admin.call('POST', `/api/photos/${orig.id}/edit`, { edits: { filter: 'noir' }, replace: true });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.replaced, true);
+  const trash = (await admin.get('/api/photos?trash=1')).photos.map((p) => p.id);
+  assert.ok(trash.includes(orig.id), 'original in the trash');
+  assert.ok(!trash.includes(r.body.photo.id));
+  // Restoring it works as for any trashed item.
+  await admin.post('/api/photos/bulk', { ids: [orig.id], action: 'restore' });
+  assert.ok(!(await admin.get('/api/photos?trash=1')).photos.some((p) => p.id === orig.id));
+});
+
 test('drive photo: copy saved next to it for an admin, into the library for others', async () => {
   const file = path.join(ROOT, 'family', '2019', 'beach.jpg');
   await twoTone(file, { IFD2: { DateTimeOriginal: '2019:08:01 10:00:00' } });
@@ -121,9 +149,11 @@ test('drive photo: copy saved next to it for an admin, into the library for othe
   assert.equal(r2.body.saved_to.path, path.join('2019', 'beach (edited) (2).jpg'));
 
   // Sam can see the drive but can't write to it (it doesn't take uploads): the copy is Sam's own.
-  const s = await sam.call('POST', `/api/photos/${item.id}/edit`, { edits: { filter: 'sepia' } });
+  const s = await sam.call('POST', `/api/photos/${item.id}/edit`, { edits: { filter: 'sepia' }, replace: true });
   assert.equal(s.status, 200, JSON.stringify(s.body));
   assert.deepEqual(s.body.saved_to, { library: true });
   assert.equal(s.body.photo.read_only, false);
   assert.equal(s.body.photo.taken_at, item.taken_at);
+  assert.equal(s.body.replaced, false, "Sam can't delete drive files, so replace only saves a copy");
+  assert.ok(fs.existsSync(file));
 });

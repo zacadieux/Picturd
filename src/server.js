@@ -501,7 +501,7 @@ app.patch('/api/photos/:id', (req, res) => {
 // Save an edited copy. The original is never changed. A drive photo's copy goes next to it
 // when this person may write to that drive (an admin, or a drive that takes uploads);
 // anything else goes into their own library. The copy keeps the date, place and camera,
-// and joins the albums of yours the original is in.
+// and joins the albums of yours the original is in. With replace, the original then moves to the trash.
 app.post('/api/photos/:id/edit', async (req, res) => {
   const p = visiblePhoto(req, req.params.id);
   if (!p || p.deleted_at) return res.status(404).json({ error: 'Not found' });
@@ -544,8 +544,11 @@ app.post('/api/photos/:id/edit', async (req, res) => {
   const addAlbum = db.prepare('INSERT OR IGNORE INTO album_photos (album_id, photo_id, added_by) VALUES (?, ?, NULL)');
   for (const a of db.prepare('SELECT a.id FROM albums a JOIN album_photos ap ON ap.album_id = a.id WHERE ap.photo_id = ? AND a.user_id = ?').all(p.id, req.user.id)) addAlbum.run(a.id, id);
   if (source) drives.syncAutoAlbums(source.id);
+  // replace: the original goes to the trash (restorable for TRASH_DAYS), for what you may delete.
+  let replaced = false;
+  if (req.body?.replace === true && id !== p.id && ownedIds(req, [p.id]).length) { trashIds([p.id], req.user.id); replaced = true; }
   const saved = visiblePhoto(req, id);
-  res.json({ status, photo: publicPhoto(saved), saved_to: source ? { drive: source.name, path: saved.rel_path } : { library: true } });
+  res.json({ status, replaced, trash_days: TRASH_DAYS, photo: publicPhoto(saved), saved_to: source ? { drive: source.name, path: saved.rel_path } : { library: true } });
 });
 
 app.post('/api/photos/bulk', (req, res) => {

@@ -1,5 +1,5 @@
 // Picturd frontend: no build step, plain ES modules.
-import { normalizeEdits, isIdentity, applyColor, rotatedSize, FILTERS, ADJUSTMENTS } from './editmath.mjs';
+import { normalizeEdits, isIdentity, applyColor, applySharpen, applyVignette, sharpenRadius, straightenScale, autoAdjust, rotatedSize, FILTERS, ADJUSTMENTS, MAX_STRAIGHTEN } from './editmath.mjs';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $('#view');
@@ -1788,9 +1788,10 @@ function emptyArt() {
 boot();
 
 // ---------- Photo editor ----------
-// Crop, rotate, flip, light and color, filters. The preview is drawn here from the 2048px
-// preview image; on Save the server renders the same edits from the full-size original
-// (the color math is shared: editmath.mjs) and saves a new copy. The original never changes.
+// Crop, rotate, straighten, flip, light and color, filters. The preview is drawn here from the
+// 2048px preview image; on Save the server renders the same edits from the full-size original
+// (the pixel math is shared: editmath.mjs) and saves a new copy. The original never changes,
+// unless you choose Replace, which moves it to the trash.
 const editor = $('#editor'), edCanvas = $('#edCanvas'), edFrame = $('#edFrame'), edBox = $('#edBox');
 const ED_MAX = 1400; // preview working size
 const ED_ICON = {
@@ -1798,20 +1799,24 @@ const ED_ICON = {
   rotr: '<svg viewBox="0 0 24 24"><path d="M20 9a8 8 0 1 0-1.5 8M20 4v5h-5"/></svg>',
   fliph: '<svg viewBox="0 0 24 24"><path d="M12 3v18M9 7L4 17h5zM15 7l5 10h-5z"/></svg>',
   flipv: '<svg viewBox="0 0 24 24"><path d="M3 12h18M7 9L17 4v5zM7 15l10 5v-5z"/></svg>',
+  auto: '<svg viewBox="0 0 24 24"><path d="M5 19L15 9M13 5l1-2 1 2 2 1-2 1-1 2-1-2-2-1zM18 12l.7-1.3L20 10l-1.3-.7L18 8l-.7 1.3L16 10l1.3.7zM7 4l.5-1 .5 1 1 .5-1 .5L7 6l-.5-1-1-.5z"/></svg>',
 };
-const ed = { photo: null, base: null, geo: null, colored: null, edits: null, tab: 'crop', aspect: 'free', dirty: false, raf: 0, compare: false, saving: false };
+const ed = { photo: null, base: null, geo: null, colored: null, edits: null, tab: 'crop', aspect: 'free', adj: 'brightness', dirty: false, raf: 0, compare: false, saving: false, hist: [], hi: 0 };
 const blankEdits = () => normalizeEdits({});
 const edCrop = () => ed.edits.crop || { x: 0, y: 0, w: 1, h: 1 };
 const editable = (p) => !!p && p.media_type === 'image' && !state.trashMode;
+const edPhone = () => matchMedia('(max-width: 600px)').matches;
 
 async function openEditor() {
   const p = state.photos[vIndex];
   if (!editable(p)) return;
   stopSlideshow(); resetZoom();
   Object.assign(ed, { photo: p, edits: blankEdits(), tab: 'crop', aspect: 'free', dirty: false, base: null, geo: null, colored: null, compare: false, saving: false });
+  ed.hist = [JSON.stringify(ed.edits)]; ed.hi = 0;
   editor.hidden = false;
   history.pushState({ viewer: p.id, editor: true }, '');
   edBusy('Loading…');
+  $('#edSave').textContent = canDelete(p) ? 'Save…' : 'Save copy';
   edSyncButtons(); edTabs();
   const img = new Image();
   img.src = `/media/preview/${p.id}?v=${p.v || ''}`;
@@ -1827,39 +1832,47 @@ async function openEditor() {
 function edBusy(text) { $('#edBusy').hidden = !text; if (text) $('#edBusyText').textContent = text; }
 async function closeEditor(fromPop) {
   if (editor.hidden) return;
-  if (ed.saving) return;
+  if (ed.saving) { if (fromPop) history.pushState({ viewer: ed.photo.id, editor: true }, ''); return; }
   if (ed.dirty && !(await confirmModal('Discard your edits?', 'The photo stays as it was.', 'Discard', 'Keep editing'))) {
     if (fromPop) history.pushState({ viewer: ed.photo.id, editor: true }, '');
     return;
   }
-  editor.hidden = true; ed.base = ed.geo = ed.colored = null;
+  editor.hidden = true; ed.base = ed.geo = ed.colored = ed.geoData = null;
   if (!fromPop && history.state?.editor) history.back();
 }
 // Back button / swipe back: close the editor, not the viewer under it. Returns true if it did.
 function editorPop() { if (editor.hidden) return false; closeEditor(true); return true; }
 
-// Rotated and flipped, uncropped, uncolored.
+// Rotated, flipped and straightened, uncropped, uncolored. Straightening enlarges the picture
+// just enough that no empty corners show, which is the frame the server keeps.
 function edGeometry() {
   if (!ed.base) return;
-  const { rotate, flipH, flipV } = ed.edits;
+  const { rotate, flipH, flipV, straighten } = ed.edits;
   const [w, h] = rotatedSize(ed.base.width, ed.base.height, rotate);
   const c = ed.geo || document.createElement('canvas');
   c.width = w; c.height = h;
   const ctx = c.getContext('2d', { willReadFrequently: true });
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.translate(w / 2, h / 2); ctx.scale(flipH ? -1 : 1, flipV ? -1 : 1); ctx.rotate((rotate * Math.PI) / 180);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.translate(w / 2, h / 2);
+  if (straighten) { const k = straightenScale(w, h, straighten); ctx.rotate((straighten * Math.PI) / 180); ctx.scale(k, k); }
+  ctx.scale(flipH ? -1 : 1, flipV ? -1 : 1); ctx.rotate((rotate * Math.PI) / 180);
   ctx.drawImage(ed.base, -ed.base.width / 2, -ed.base.height / 2);
   ed.geo = c;
   ed.geoData = ctx.getImageData(0, 0, w, h);
   edColor();
 }
-// Light and color on top of the geometry, then draw.
+// Light, color, sharpening and vignette on top of the geometry, then draw.
 function edColor() {
   if (!ed.geo) return;
+  const W = ed.geo.width, H = ed.geo.height, E = ed.edits;
   const c = ed.colored || document.createElement('canvas');
-  c.width = ed.geo.width; c.height = ed.geo.height;
-  const data = new ImageData(new Uint8ClampedArray(ed.geoData.data), ed.geo.width, ed.geo.height);
-  c.getContext('2d').putImageData(applyColor(data, ed.edits), 0, 0);
+  c.width = W; c.height = H;
+  const data = new ImageData(new Uint8ClampedArray(ed.geoData.data), W, H);
+  applyColor(data, E);
+  applySharpen(data.data, W, H, E.sharpness, sharpenRadius(Math.max(W, H)));
+  applyVignette(data.data, W, H, E.vignette, edCrop());
+  c.getContext('2d').putImageData(data, 0, 0);
   ed.colored = c;
   edDraw();
   if (ed.tab === 'filters') edFilterThumbs();
@@ -1876,7 +1889,7 @@ function edDraw() {
   const sw = cropping ? src.width : Math.max(1, Math.round(cr.w * src.width)), sh = cropping ? src.height : Math.max(1, Math.round(cr.h * src.height));
   const sx = cropping ? 0 : Math.round(cr.x * src.width), sy = cropping ? 0 : Math.round(cr.y * src.height);
   const stage = $('#edStage').getBoundingClientRect();
-  const pad = innerWidth <= 600 ? 40 : 48;
+  const pad = edPhone() ? 40 : 48;
   const k = Math.min((stage.width - pad) / sw, (stage.height - pad) / sh, 2);
   const dpr = Math.min(devicePixelRatio || 1, 2);
   edCanvas.style.width = `${Math.round(sw * k)}px`; edCanvas.style.height = `${Math.round(sh * k)}px`;
@@ -1893,38 +1906,66 @@ function edPlaceBox() {
 }
 window.addEventListener('resize', () => { if (!editor.hidden) edSchedule(edDraw); });
 
-function edChanged(geometry) {
+// commit: a finished step for undo (a slider while dragging isn't one until it's let go).
+function edChanged(geometry, commit = true) {
   ed.dirty = !isIdentity(ed.edits);
+  if (commit) {
+    const snap = JSON.stringify(ed.edits);
+    if (snap !== ed.hist[ed.hi]) { ed.hist = ed.hist.slice(0, ed.hi + 1); ed.hist.push(snap); if (ed.hist.length > 100) ed.hist.shift(); ed.hi = ed.hist.length - 1; }
+  }
   edSyncButtons();
   edSchedule(geometry ? edGeometry : edColor);
+}
+function edUndo(d) {
+  const i = ed.hi + d;
+  if (i < 0 || i >= ed.hist.length || ed.saving) return;
+  const before = ed.edits;
+  ed.hi = i; ed.edits = JSON.parse(ed.hist[i]);
+  const geo = ['rotate', 'flipH', 'flipV', 'straighten'].some((k) => before[k] !== ed.edits[k]);
+  edChanged(geo, false); edTabs();
 }
 function edSyncButtons() {
   $('#edSave').disabled = !ed.dirty || ed.saving;
   $('#edReset').disabled = !ed.dirty || ed.saving;
+  $('#edUndo').disabled = ed.hi <= 0 || ed.saving;
+  $('#edRedo').disabled = ed.hi >= ed.hist.length - 1 || ed.saving;
 }
 
 // ----- Tools -----
 const ASPECTS = [['free', 'Free'], ['orig', 'Original'], ['1', 'Square'], ['4:3', '4:3'], ['3:2', '3:2'], ['16:9', '16:9']];
+const fmtAdj = (v) => (v > 0 ? `+${v}` : String(v));
+const fmtDeg = (v) => `${v > 0 ? '+' : ''}${(+v).toFixed(1)}°`;
+const sliderHtml = (k, label, min, max, step, value, fmt) => `<div class="ed-slider"><label for="edA-${k}" title="Double-click to reset">${label}</label>
+  <input type="range" id="edA-${k}" data-adj="${k}" min="${min}" max="${max}" step="${step}" value="${value}"><output>${fmt(value)}</output></div>`;
 function edTabs() {
   $$('.ed-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === ed.tab));
-  const t = $('#edTools');
+  const t = $('#edTools'), E = ed.edits;
   if (ed.tab === 'crop') {
-    t.innerHTML = `<div><div class="ed-row">
+    t.innerHTML = `<div class="ed-col wide"><div class="ed-row">
         <button class="ed-tool" data-act="rotl">${ED_ICON.rotl}Left</button>
         <button class="ed-tool" data-act="rotr">${ED_ICON.rotr}Right</button>
-        <button class="ed-tool${ed.edits.flipH ? ' on' : ''}" data-act="fliph">${ED_ICON.fliph}Flip</button>
-        <button class="ed-tool${ed.edits.flipV ? ' on' : ''}" data-act="flipv">${ED_ICON.flipv}Flip vertical</button>
-      </div><div class="ed-row">${ASPECTS.map(([k, l]) => `<button class="ed-chip${ed.aspect === k ? ' on' : ''}" data-aspect="${k}">${l}</button>`).join('')}</div></div>`;
+        <button class="ed-tool${E.flipH ? ' on' : ''}" data-act="fliph">${ED_ICON.fliph}Flip</button>
+        <button class="ed-tool${E.flipV ? ' on' : ''}" data-act="flipv">${ED_ICON.flipv}Flip vertical</button>
+      </div>
+      ${sliderHtml('straighten', 'Straighten', -MAX_STRAIGHTEN, MAX_STRAIGHTEN, 0.1, E.straighten, fmtDeg)}
+      <div class="ed-row">${ASPECTS.map(([k, l]) => `<button class="ed-chip${ed.aspect === k ? ' on' : ''}" data-aspect="${k}">${l}</button>`).join('')}</div></div>`;
   } else if (ed.tab === 'adjust') {
-    t.innerHTML = `<div class="ed-col">${ADJUSTMENTS.map(([k, l]) => `<div class="ed-slider"><label for="edA-${k}" title="Double-click to reset">${l}</label>
-      <input type="range" id="edA-${k}" data-adj="${k}" min="-100" max="100" step="1" value="${ed.edits[k]}"><output>${fmtAdj(ed.edits[k])}</output></div>`).join('')}</div>`;
+    const auto = `<button class="ed-chip auto" data-act="auto">${ED_ICON.auto}Auto</button>`;
+    if (edPhone()) {
+      // Phones: pick one adjustment, then one big slider. A dot marks the ones in use.
+      const cur = ADJUSTMENTS.find(([k]) => k === ed.adj) || ADJUSTMENTS[0];
+      t.innerHTML = `<div class="ed-col"><div class="ed-adjs">${auto}${ADJUSTMENTS.map(([k, l]) => `<button class="ed-chip${k === cur[0] ? ' on' : ''}${E[k] ? ' set' : ''}" data-pick="${k}">${l}</button>`).join('')}</div>
+        ${sliderHtml(cur[0], cur[1], cur[2], 100, 1, E[cur[0]], fmtAdj)}</div>`;
+      const on = $('.ed-adjs .on', t); if (on) on.parentElement.scrollLeft = on.offsetLeft - (on.parentElement.clientWidth - on.offsetWidth) / 2;
+    } else {
+      t.innerHTML = `<div class="ed-col wide"><div class="ed-grid">${ADJUSTMENTS.map(([k, l, min]) => sliderHtml(k, l, min, 100, 1, E[k], fmtAdj)).join('')}</div><div class="ed-row">${auto}</div></div>`;
+    }
   } else {
-    t.innerHTML = `<div class="ed-filters">${FILTERS.map(([k, l]) => `<button class="ed-filter${ed.edits.filter === k ? ' on' : ''}" data-filter="${k}"><canvas width="128" height="128"></canvas>${l}</button>`).join('')}</div>`;
+    t.innerHTML = `<div class="ed-filters">${FILTERS.map(([k, l]) => `<button class="ed-filter${E.filter === k ? ' on' : ''}" data-filter="${k}"><canvas width="128" height="128"></canvas>${l}</button>`).join('')}</div>`;
     edFilterThumbs();
   }
   edDraw();
 }
-const fmtAdj = (v) => (v > 0 ? `+${v}` : String(v));
 // Small previews of each filter, on the current crop with the current adjustments.
 function edFilterThumbs() {
   if (!ed.geo) return;
@@ -1943,7 +1984,8 @@ function edFilterThumbs() {
 
 $('.ed-tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b && b.dataset.tab !== ed.tab) { ed.tab = b.dataset.tab; edTabs(); } });
 $('#edTools').addEventListener('click', (e) => {
-  const act = e.target.closest('[data-act]')?.dataset.act, asp = e.target.closest('[data-aspect]')?.dataset.aspect, fil = e.target.closest('[data-filter]')?.dataset.filter;
+  const act = e.target.closest('[data-act]')?.dataset.act, asp = e.target.closest('[data-aspect]')?.dataset.aspect;
+  const fil = e.target.closest('[data-filter]')?.dataset.filter, pick = e.target.closest('[data-pick]')?.dataset.pick;
   const E = ed.edits, c = edCrop();
   if (act === 'rotl' || act === 'rotr') {
     // Turning the picture turns the crop box with it. Flips applied before a turn swap axes.
@@ -1954,22 +1996,39 @@ $('#edTools').addEventListener('click', (e) => {
     edChanged(true); edTabs(); return;
   }
   if (act === 'fliph' || act === 'flipv') {
+    // A mirror turns a straightening angle the other way.
     if (act === 'fliph') { E.flipH = !E.flipH; if (E.crop) E.crop = { ...c, x: 1 - c.x - c.w }; }
     else { E.flipV = !E.flipV; if (E.crop) E.crop = { ...c, y: 1 - c.y - c.h }; }
+    E.straighten = -E.straighten || 0;
     edChanged(true); edTabs(); return;
   }
+  if (act === 'auto') {
+    if (!ed.geoData) return;
+    Object.assign(E, autoAdjust(ed.geoData.data));
+    edChanged(false); edTabs(); toast('Auto adjusted light and color. Undo puts it back.'); return;
+  }
+  if (pick) { ed.adj = pick; edTabs(); return; }
   if (asp) { ed.aspect = asp; edApplyAspect(); edTabs(); return; }
   if (fil) { E.filter = fil; $$('.ed-filter').forEach((b) => b.classList.toggle('on', b.dataset.filter === fil)); edChanged(false); }
 });
-$('#edTools').addEventListener('input', (e) => {
+// Sliders: preview while dragging, one undo step when let go.
+const edSlider = (e, commit) => {
   const k = e.target.dataset?.adj; if (!k) return;
-  ed.edits[k] = +e.target.value; e.target.nextElementSibling.textContent = fmtAdj(+e.target.value);
-  edChanged(false);
-});
+  const v = +e.target.value;
+  ed.edits[k] = v; e.target.nextElementSibling.textContent = k === 'straighten' ? fmtDeg(v) : fmtAdj(v);
+  $(`[data-pick="${k}"]`)?.classList.toggle('set', !!v);
+  edChanged(k === 'straighten', commit);
+};
+$('#edTools').addEventListener('input', (e) => edSlider(e, false));
+$('#edTools').addEventListener('change', (e) => edSlider(e, true));
 $('#edTools').addEventListener('dblclick', (e) => {
   const s = e.target.closest('.ed-slider'); if (!s) return;
-  const input = $('input', s); input.value = 0; input.dispatchEvent(new Event('input', { bubbles: true }));
+  const input = $('input', s); input.value = 0;
+  input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true }));
 });
+// Straightening: show a fine grid while the slider moves.
+$('#edTools').addEventListener('pointerdown', (e) => { if (e.target.id === 'edA-straighten') edBox.classList.add('fine'); });
+document.addEventListener('pointerup', () => edBox.classList.remove('fine'));
 
 // Width / height of the chosen aspect, in crop fractions (the picture isn't square).
 function edAspect() {
@@ -1985,8 +2044,8 @@ function edApplyAspect() {
   const c = edCrop(), cx = c.x + c.w / 2, cy = c.y + c.h / 2;
   let w = c.w, h = w / a;
   if (h > c.h) { h = c.h; w = h * a; }
-  if (ed.aspect !== 'free' && !ed.edits.crop) { w = 1; h = w / a; if (h > 1) { h = 1; w = a; } }
-  let x = Math.min(Math.max(0, cx - w / 2), 1 - w), y = Math.min(Math.max(0, cy - h / 2), 1 - h);
+  if (!ed.edits.crop) { w = 1; h = w / a; if (h > 1) { h = 1; w = a; } }
+  const x = Math.min(Math.max(0, cx - w / 2), 1 - w), y = Math.min(Math.max(0, cy - h / 2), 1 - h);
   ed.edits.crop = { x, y, w, h };
   edCropDone();
 }
@@ -2041,14 +2100,46 @@ $('#edCompare').addEventListener('pointerdown', (e) => { e.preventDefault(); edC
 $('#edCompare').addEventListener('contextmenu', (e) => e.preventDefault());
 
 $('#edReset').onclick = () => { ed.edits = blankEdits(); ed.aspect = 'free'; edChanged(true); edTabs(); };
+$('#edUndo').onclick = () => edUndo(-1);
+$('#edRedo').onclick = () => edUndo(1);
 $('#edCancel').onclick = () => closeEditor();
 $('#vEdit').onclick = () => openEditor();
+// Editor keys: Ctrl/Cmd+Z undo, Shift+Ctrl/Cmd+Z or Ctrl+Y redo, Ctrl/Cmd+S save, \ (held) compare.
+document.addEventListener('keydown', (e) => {
+  if (editor.hidden || !$('#modal').hidden) return;
+  const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+  if (mod && k === 'z') { e.preventDefault(); edUndo(e.shiftKey ? 1 : -1); }
+  else if (mod && k === 'y') { e.preventDefault(); edUndo(1); }
+  else if (mod && k === 's') { e.preventDefault(); $('#edSave').click(); }
+  else if (e.key === '\\' && !e.repeat) edCompare(true);
+});
+document.addEventListener('keyup', (e) => { if (e.key === '\\') edCompare(false); });
+
+// Save as a copy, or (for what you may delete) replace: save the copy, original to the trash.
+function edSaveChoice(p) {
+  return new Promise((resolve) => {
+    const body = $('#modalBody');
+    body.innerHTML = `<h2>Save your edits</h2>
+      <div class="ed-choice">
+        <button class="btn primary block" data-v="copy">Save as a copy</button>
+        <small>Keeps the original. The copy sits next to it.</small>
+        <button class="btn block" data-v="replace">Replace the original</button>
+        <small>The original moves to the trash, where you can restore it for ${state.trashDays || 30} days.${p.read_only ? ` After that it's deleted from ${esc(p.source_name || 'the drive')}.` : ''}</small>
+      </div>
+      <div class="row"><button class="btn ghost" data-v="">Cancel</button></div>`;
+    openModal(); $('[data-v="copy"]', body).focus();
+    body.onclick = (e) => { const b = e.target.closest('[data-v]'); if (b) { closeModal(); resolve(b.dataset.v || null); } };
+    modalEscape = () => { closeModal(); resolve(null); };
+  });
+}
 $('#edSave').onclick = async () => {
   if (!ed.dirty || ed.saving) return;
   const p = ed.photo;
-  ed.saving = true; edSyncButtons(); edBusy('Saving a copy…');
+  const mode = canDelete(p) ? await edSaveChoice(p) : 'copy';
+  if (!mode) return;
+  ed.saving = true; edSyncButtons(); edBusy(mode === 'replace' ? 'Saving…' : 'Saving a copy…');
   try {
-    const r = await api(`/api/photos/${p.id}/edit`, { method: 'POST', body: { edits: ed.edits } });
+    const r = await api(`/api/photos/${p.id}/edit`, { method: 'POST', body: { edits: ed.edits, replace: mode === 'replace' } });
     ed.dirty = false; ed.saving = false; edBusy(null);
     await closeEditor();
     // The copy sorts right before the original (same date, newer): show it in the viewer.
@@ -2056,8 +2147,19 @@ $('#edSave').onclick = async () => {
       const at = state.photos.indexOf(p);
       if (at >= 0) { state.photos.splice(at, 0, r.photo); state.byId?.set(r.photo.id, r.photo); vIndex = at; }
     } else if (r.photo) vIndex = state.photos.findIndex((x) => x.id === r.photo.id);
+    if (r.replaced) {
+      const at = state.photos.indexOf(p);
+      if (at >= 0) { state.photos.splice(at, 1); state.byId?.delete(p.id); if (at < vIndex) vIndex--; }
+      view.querySelector(`.tile[data-id="${p.id}"]`)?.remove();
+    }
     vDirty = true; showItem(); loadStats();
-    toast(r.status === 'duplicate' ? 'You already saved this exact edit' : r.saved_to?.drive ? `Saved a copy next to the original on ${r.saved_to.drive}` : 'Saved an edited copy. The original is unchanged.');
+    if (r.replaced) toast(`Saved. The original is in the trash for ${r.trash_days} days.`, { label: 'Undo', run: async () => {
+      await api('/api/photos/bulk', { method: 'POST', body: { ids: [p.id], action: 'restore' } });
+      await api('/api/photos/bulk', { method: 'POST', body: { ids: [r.photo.id], action: 'delete' } });
+      await api('/api/photos/bulk', { method: 'POST', body: { ids: [r.photo.id], action: 'purge' } }).catch(() => {});
+      toast('Original restored'); closeViewer(); route();
+    } });
+    else toast(r.status === 'duplicate' ? 'You already saved this exact edit' : r.saved_to?.drive ? `Saved a copy next to the original on ${r.saved_to.drive}` : 'Saved an edited copy. The original is unchanged.');
   } catch (e) {
     ed.saving = false; edBusy(null); edSyncButtons();
     toast(e.message || "Couldn't save the edit");
