@@ -308,7 +308,11 @@ test('shared albums: view only, then add; members leave; unsharing removes their
   assert.equal(r.body.share_count, 1);
   const listed = (await sam.get('/api/albums')).albums.find((a) => a.id === album.id);
   assert.equal(listed.role, 'viewer'); assert.equal(listed.owner_name, 'Zac'); assert.equal(listed.count, 2);
-  assert.equal((await sam.get(`/api/photos?album=${album.id}`)).photos.length, 2);
+  const inAlbum = (await sam.get(`/api/photos?album=${album.id}`)).photos;
+  assert.equal(inAlbum.length, 2);
+  // owner_id tells the page these are zac's, so sam isn't offered Delete or Edit date.
+  const zacId = (await zac.get('/api/me')).id;
+  assert.ok(inAlbum.every((p) => p.owner_id === zacId));
   assert.equal((await sam.req('GET', `/media/thumb/${ids[0]}`)).status, 200);
   assert.equal((await sam.req('GET', `/media/original/${ids[0]}`)).status, 200);
   assert.equal((await sam.get(`/api/photos/${ids[0]}`)).id, ids[0]);

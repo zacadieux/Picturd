@@ -162,9 +162,11 @@ async function scanSource(id, p) {
   // probably unmounted or empty by accident: keep the index rather than wiping it.
   if (seen.size === 0 && known.size > 0) return finish(`warning: no files found, kept ${known.size} indexed items (is the drive mounted?)`);
   const underUnreadable = (rel) => unreadable.some((d) => d === '' || rel.startsWith(d + path.sep));
-  for (const [rel, row] of known) {
-    if (!seen.has(rel) && !underUnreadable(rel)) { del.run(row.id); removePhotoFiles(row); p.removed++; }
-  }
+  // One transaction for all the rows (one disk sync instead of one per file), then the thumbnails.
+  const gone = [...known].filter(([rel]) => !seen.has(rel) && !underUnreadable(rel)).map(([, row]) => row);
+  db.transaction(() => gone.forEach((row) => del.run(row.id)))();
+  gone.forEach(removePhotoFiles);
+  p.removed += gone.length;
   if (unreadable.length) { p.errors += unreadable.length; p.lastError = `could not open folder ${unreadable[0] || '(drive root)'}`; }
   const parts = [`${p.found} items`, p.added && `${p.added} new`, p.updated && `${p.updated} updated`, p.removed && `${p.removed} removed`, p.errors && `${p.errors} failed`, skipped.heic && `${skipped.heic} HEIC skipped (not supported yet)`].filter(Boolean);
   finish(`${p.errors ? 'warning' : 'ok'}: ${parts.join(', ')}${p.lastError ? ` (last error: ${p.lastError})` : ''}`);

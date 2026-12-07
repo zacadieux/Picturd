@@ -515,9 +515,10 @@ $('#selDelete').onclick = async () => {
   }
   const onDrive = ids.filter((id) => !canDelete(state.byId.get(id))).length;
   const driveFiles = ids.filter((id) => state.byId.get(id)?.read_only && canDelete(state.byId.get(id))).length;
-  if (onDrive === ids.length) return toast(state.user.is_admin ? 'Those drives are mounted read-only, so their files can\'t be deleted here.' : 'Only an admin can delete files on drives.');
+  const othersUploads = ids.some((id) => { const p = state.byId.get(id); return p && !p.read_only && !canDelete(p); });
+  if (onDrive === ids.length) return toast(othersUploads ? 'Only the person who uploaded these can delete them.' : state.user.is_admin ? 'Those drives are mounted read-only, so their files can\'t be deleted here.' : 'Only an admin can delete files on drives.');
   if (onDrive || driveFiles || state.user.settings?.confirmDelete) {
-    if (!(await confirmModal(`Move ${plural(ids.length - onDrive, 'item')} to the trash?`, `You can restore ${ids.length - onDrive === 1 ? 'it' : 'them'} from Trash for ${state.trashDays || 30} days.${driveFiles ? ` ${driveFiles === 1 ? 'One is a file' : `${driveFiles} are files`} on a drive: it disappears for everyone now, and the file is deleted from the drive when the trash is emptied.` : ''}${onDrive ? ` ${plural(onDrive, 'item')} on drives will be skipped.` : ''}`, 'Move to trash'))) return;
+    if (!(await confirmModal(`Move ${plural(ids.length - onDrive, 'item')} to the trash?`, `You can restore ${ids.length - onDrive === 1 ? 'it' : 'them'} from Trash for ${state.trashDays || 30} days.${driveFiles ? ` ${driveFiles === 1 ? 'One is a file' : `${driveFiles} are files`} on a drive: it disappears for everyone now, and the file is deleted from the drive when the trash is emptied.` : ''}${onDrive ? ` ${plural(onDrive, 'item')} you can't delete ${onDrive === 1 ? 'is' : 'are'} skipped.` : ''}`, 'Move to trash'))) return;
   }
   await trashItems(ids.filter((id) => canDelete(state.byId.get(id))));
 };
@@ -526,8 +527,9 @@ $('#selRestore').onclick = async () => {
   const r = await api('/api/photos/bulk', { method: 'POST', body: { ids, action: 'restore' } });
   toast(`Restored ${plural(r.count, 'item')}`); route(); loadStats();
 };
-// Your own uploads, and for admins, files on drives mounted writable.
-const canDelete = (p) => !!p && (!p.read_only || (state.user.is_admin && p.drive_writable));
+// Your own uploads (not someone else's in a shared album), and for admins, files on drives mounted writable.
+const isMine = (p) => !!p && !p.read_only && (p.owner_id == null || p.owner_id === state.user.id);
+const canDelete = (p) => !!p && (p.read_only ? !!(state.user.is_admin && p.drive_writable) : isMine(p));
 // Move to trash with an Undo button on the toast.
 async function trashItems(ids, after = () => { route(); }) {
   const r = await api('/api/photos/bulk', { method: 'POST', body: { ids, action: 'delete' } });
@@ -1309,7 +1311,7 @@ async function renderInfo(p) {
   const isVideo = full.media_type === 'video';
   panel.innerHTML = `<h3>Details</h3>
     <div class="item">${ICON.cal}<div><div class="k">${esc(fmtLong.format(d))}</div>
-      <div class="v">${esc(fmtTime.format(d))} · ${src}${full.read_only ? '' : ' · <button class="edit-date" id="editDate">Edit</button>'}</div></div></div>
+      <div class="v">${esc(fmtTime.format(d))} · ${src}${isMine(full) ? ' · <button class="edit-date" id="editDate">Edit</button>' : ''}</div></div></div>
     ${full.read_only ? `<div class="item">${ICON.drive}<div><div class="k">${esc(full.source_name || 'Drive')}</div><div class="v">${esc(full.rel_path || '')}${canDelete(full) ? '' : ' · read-only'}</div></div></div>` : ''}
     <div class="item">${isVideo ? ICON.film : ICON.img}<div><div class="k">${esc(full.original_name)}</div>
       <div class="v">${full.width}×${full.height}${isVideo ? ` · ${fmtDur(full.duration)}${full.video_codec ? ' · ' + esc(full.video_codec.toUpperCase()) : ''}` : ` · ${((full.width * full.height) / 1e6).toFixed(1)} MP`} · ${fmtSize(full.size)}</div></div></div>
