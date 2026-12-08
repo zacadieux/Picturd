@@ -288,7 +288,6 @@ async function renderMediaView(params, opts = {}) {
       ${opts.upload ? `<button class="btn primary" onclick="pickUpload()">${ICON.plus}Upload</button>` : ''}</div>`;
     return;
   }
-  if (!opts.title && !opts.head) {}
   const sub = $('#subline');
   if (sub && !opts.sub && !state.next) sub.textContent = plural(state.photos.length, 'item');
   observeSentinel(token);
@@ -356,12 +355,12 @@ function appendPhotos(photos) {
   }
 }
 
+const tileRatio = (p) => (p.width && p.height ? Math.max(0.5, Math.min(2.6, p.width / p.height)) : 1);
 function tileEl(p) {
   const el = document.createElement('div');
   el.className = 'tile' + (state.selected.has(p.id) ? ' selected' : '');
   el.dataset.id = p.id;
-  const r = p.width && p.height ? Math.max(0.5, Math.min(2.6, p.width / p.height)) : 1;
-  el.style.setProperty('--r', r.toFixed(3));
+  el.style.setProperty('--r', tileRatio(p).toFixed(3));
   const badges = [p.favorite ? `<span class="fav">${ICON.heart}</span>` : '', p.read_only ? `<span class="drv" title="On drive: ${esc(p.source_name || '')}">${ICON.drive}</span>` : '', p.media_type === 'video' ? `<span class="dur">${ICON.play}${fmtDur(p.duration)}</span>` : ''].join('');
   el.innerHTML = `<img loading="lazy" decoding="async" alt="${esc(p.original_name)}" src="/media/thumb/${p.id}?v=${p.v || ''}" onload="this.classList.add('loaded')" onerror="this.classList.add('loaded')">
     <button class="check" aria-label="Select">${ICON.check}</button>${badges ? `<div class="badges">${badges}</div>` : ''}`;
@@ -682,7 +681,7 @@ async function renderAlbum(id) {
     : ` · Shared by ${esc(album.owner_name || 'someone')} · ${canAdd ? 'you can add photos' : 'view only'}`;
   const head = `<h1 id="albumTitle" ${owner ? 'title="Click to rename" style="cursor:text"' : ''}>${esc(album.name)}</h1>
     <div class="sub">${plural(album.count, 'item')}${album.first_taken ? ' · ' + rangeLabel(album.first_taken, album.last_taken) : ''}${who}</div>
-    <div class="actions">${canAdd ? `<button class="btn" id="albumAdd">${ICON.plus}Upload to album</button>` : ''}${owner ? `<button class="btn ghost" id="albumShare">${ICON.users}Share</button>` : ''}${album.count ? `<button class="btn ghost" id="albumZip">Download</button>` : ''}${owner ? '<button class="btn ghost" id="albumDel">Delete album</button>' : '<button class="btn ghost" id="albumLeave">Leave album</button>'}</div>`;
+    <div class="actions">${canAdd ? `<button class="btn" id="albumAdd">${ICON.plus}Upload to album</button>` : ''}${owner ? `<button class="btn ghost" id="albumShare">${ICON.users}Share</button>` : ''}${album.count ? `<button class="btn ghost" id="albumZip">Download</button>` : ''}${owner ? '<button class="btn ghost danger-text" id="albumDel">Delete album</button>' : '<button class="btn ghost" id="albumLeave">Leave album</button>'}</div>`;
   await renderMediaView({ album: id }, { head, sub: ' ', emptyTitle: 'This album is empty', emptyText: canAdd ? 'Select items in your timeline and choose "Add to album", or drop files here to upload straight into this album.' : 'Nothing has been added yet.' });
   $('#subline')?.remove();
   if (owner) $('#albumTitle').onclick = async () => {

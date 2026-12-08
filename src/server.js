@@ -2,7 +2,7 @@ const path = require('path');
 const fs = require('fs');
 const express = require('express');
 const multer = require('multer');
-const { db, DIRS } = require('./db');
+const { db, DIRS, dbVersion } = require('./db');
 const { ingestFile, ingestToDrive, removePhotoFiles, derivativePath, indexDriveFile, pickDriveName, moveInto } = require('./ingest');
 const { renderEdited } = require('./edit');
 const drives = require('./drives');
@@ -10,6 +10,7 @@ const { parseQuery } = require('./search');
 const auth = require('./auth');
 const { planZip, streamZip } = require('./zip');
 const dupes = require('./dupes');
+const { gzipResponses, staticGzip } = require('./compress');
 
 const PORT = +process.env.PORT || 3000;
 // Subquery: ids of enabled drives a user (bound parameter) can see.
@@ -26,6 +27,7 @@ app.use((req, res, next) => {
   res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "frame-ancestors 'none'", 'Referrer-Policy': 'same-origin' });
   next();
 });
+app.use(gzipResponses);
 app.use(express.json({ limit: '1mb' }));
 app.use((req, res, next) => { req.body ??= {}; next(); });
 app.use(auth.sameOrigin);
@@ -454,7 +456,9 @@ app.get('/api/photos', (req, res) => {
     where.unshift(VISIBLE_TO('p', 'COALESCE(ap.added_by, a.user_id)'));
   } else if (req.query.trash === '1') { where.unshift(MY_TRASH); params.unshift(uid, uid); }
   else { where.unshift(LIVE); params.unshift(uid, uid); }
-  if (req.query.favorite === '1') { where.push('EXISTS(SELECT 1 FROM favorites f WHERE f.photo_id = p.id AND f.user_id = ?)'); params.push(uid); }
+  // Favorites are few next to a whole library, so start from them: walking the timeline index and
+  // checking each item took about 35 ms at 100k items; this takes about 3 ms.
+  if (req.query.favorite === '1') { where.push('p.id IN (SELECT photo_id FROM favorites WHERE user_id = ?)'); params.push(uid); }
   if (req.query.type === 'video' || req.query.type === 'image') { where.push('media_type = ?'); params.push(req.query.type); }
   if (req.query.source === 'uploads') { where.push('p.user_id = ?'); params.push(uid); }
   else if (req.query.source) { where.push('p.source_id = ?'); params.push(+req.query.source); }
@@ -603,10 +607,24 @@ app.post('/api/trash/empty', (req, res) => {
 });
 
 // Months that have items, for the timeline scrubber.
+// Counting every item by month reads the whole library (about 27 ms at 100k items) and the timeline
+// asks on every visit, so answers are kept until the database changes.
+const timelineStmts = {
+  all: db.prepare(`SELECT substr(taken_at,1,7) AS month, COUNT(*) AS count FROM photos p WHERE ${LIVE} GROUP BY month ORDER BY month DESC`),
+  uploads: db.prepare(`SELECT substr(taken_at,1,7) AS month, COUNT(*) AS count FROM photos p WHERE ${LIVE} AND p.source_id IS NULL GROUP BY month ORDER BY month DESC`),
+};
+const timelineCache = new Map();
 app.get('/api/timeline', (req, res) => {
-  const uploadsOnly = req.query.source === 'uploads' ? ' AND p.source_id IS NULL' : '';
-  const rows = db.prepare(`SELECT substr(taken_at,1,7) AS month, COUNT(*) AS count FROM photos p WHERE ${LIVE}${uploadsOnly} GROUP BY month ORDER BY month DESC`).all(req.user.id, req.user.id);
-  res.json({ months: rows, total: rows.reduce((s, r) => s + r.count, 0) });
+  const kind = req.query.source === 'uploads' ? 'uploads' : 'all';
+  const key = `${req.user.id}:${kind}`, version = dbVersion();
+  let hit = timelineCache.get(key);
+  if (!hit || hit.version !== version) {
+    const rows = timelineStmts[kind].all(req.user.id, req.user.id);
+    hit = { version, body: { months: rows, total: rows.reduce((s, r) => s + r.count, 0) } };
+    if (timelineCache.size > 200) timelineCache.clear();
+    timelineCache.set(key, hit);
+  }
+  res.json(hit.body);
 });
 
 // ---------- Duplicates ----------
@@ -859,15 +877,14 @@ app.post('/api/albums/:id/photos/remove', (req, res) => {
 
 // ---------- Frontend ----------
 const PUBLIC = path.join(__dirname, '..', 'public');
+const staticCacheControl = (file) => (/\.(m?js|css)$/.test(file) ? 'no-cache' : 'public, max-age=3600');
 // index.html points at app.js and app.css with ?v=<version>, so after an update every browser
 // loads the new code at once instead of mixing new HTML with a cached old script.
 const INDEX_HTML = fs.readFileSync(path.join(PUBLIC, 'index.html'), 'utf8')
   .replace('href="/app.css"', `href="/app.css?v=${VERSION}"`)
   .replace('src="/app.js"', `src="/app.js?v=${VERSION}"`);
-app.use(express.static(PUBLIC, {
-  index: false,
-  setHeaders: (res, file) => res.set('Cache-Control', /\.(m?js|css)$/.test(file) ? 'no-cache' : 'public, max-age=3600'),
-}));
+app.use(staticGzip(PUBLIC, staticCacheControl));
+app.use(express.static(PUBLIC, { index: false, setHeaders: (res, file) => res.set('Cache-Control', staticCacheControl(file)) }));
 app.get(/^\/(?!api|media).*/, (req, res) => res.set('Cache-Control', 'no-cache').type('html').send(INDEX_HTML));
 
 app.use((err, req, res, next) => {

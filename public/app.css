@@ -40,6 +40,7 @@ button { font: inherit; color: inherit; }
 .btn.ghost { background: transparent; }
 .btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
 .btn.danger-ghost { color: var(--danger); background: transparent; }
+.btn.ghost.danger-text { color: var(--danger); }
 .btn.block { width: 100%; padding: 11px; }
 .btn[disabled] { opacity: .6; cursor: default; }
 .icon-btn { display: inline-grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; border: 0; background: transparent; cursor: pointer; color: inherit; }
@@ -298,6 +299,10 @@ kbd { font: 600 12px ui-monospace, monospace; background: var(--panel-2); border
   #view { padding: 4px 10px 80px; }
   body.has-scrubber #view { padding-right: 10px; }
   .scrubber { display: none; }
+  /* Two albums per row on phones (190px minimum fit only one, with a giant "New album" card). */
+  .albums { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 16px 12px; margin-top: 12px; }
+  .album-card .cover { border-radius: 12px; }
+  .album-card.new .cover svg { width: 32px; height: 32px; }
   .month-h { margin: 12px -10px 2px; padding: 10px 10px 6px; }
   .selbar { left: 0; padding: 0 10px; gap: 6px; }
   .selbar .btn { padding: 6px 8px; font-size: 13px; }
@@ -309,6 +314,15 @@ kbd { font: 600 12px ui-monospace, monospace; background: var(--panel-2); border
   .viewer-info { width: auto; max-height: 45vh; }
   .viewer.info-open .viewer-top { right: 0; }
   .viewer .nav { display: none; }
+  /* The phone top bar squeezed the name to "IM…" and wrapped the date over six lines.
+     Pinch and double-tap zoom, so the zoom button and the counter can go. */
+  .viewer-top { gap: 0; padding: 8px 4px; }
+  .viewer-top .icon-btn { width: 36px; height: 36px; flex: none; }
+  .v-title { flex: 1; margin-left: 2px; }
+  .v-title small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .viewer-top .spacer, .v-count, #vZoom { display: none; }
+  /* Album actions wrapped off the right edge; let them flow onto a second line instead. */
+  .page-head .actions { margin-left: 0; flex-wrap: wrap; }
   .stat-row { grid-template-columns: repeat(2, 1fr); }
   .two { grid-template-columns: 1fr; }
 }
