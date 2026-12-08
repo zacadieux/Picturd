@@ -409,6 +409,36 @@ test('deleting a user removes their library; admins cannot delete themselves', a
   assert.equal((await zac.get('/api/photos')).photos.length, zacCount, "other libraries are untouched");
 });
 
+test('timeline month counts follow edits (cached until the library changes)', async () => {
+  const before = await zac.get('/api/timeline');
+  assert.equal(before.total, (await zac.get('/api/photos?limit=500')).photos.length);
+  const p = (await zac.get('/api/photos?limit=1')).photos[0];
+  const month = p.taken_at.slice(0, 7);
+  assert.deepEqual(await zac.get('/api/timeline'), before, 'unchanged library, same answer');
+  await zac.json('PATCH', `/api/photos/${p.id}`, { taken_at: '1999-12-31T23:00' });
+  const after = await zac.get('/api/timeline');
+  assert.equal(after.months.find((m) => m.month === '1999-12')?.count, 1, 'moved item shows in its new month');
+  assert.equal(after.months.find((m) => m.month === month)?.count || 0, (before.months.find((m) => m.month === month)?.count || 0) - 1);
+  await zac.json('PATCH', `/api/photos/${p.id}`, { taken_at: p.taken_at.slice(0, 16) });
+});
+
+test('JSON and the app files are sent gzipped; the app files revalidate with an ETag', async () => {
+  const r = await zac.req('GET', '/api/photos?limit=50');
+  assert.equal(r.headers.get('content-encoding'), 'gzip');
+  assert.ok((await r.json()).photos.length > 0, 'still readable JSON');
+  const small = await zac.req('GET', '/api/auth/state');
+  assert.equal(small.headers.get('content-encoding'), null, 'tiny bodies are not worth compressing');
+  const js = await fetch(`${base}/app.js`, { headers: { 'accept-encoding': 'gzip' } });
+  assert.equal(js.headers.get('content-encoding'), 'gzip');
+  assert.equal(js.headers.get('cache-control'), 'no-cache');
+  assert.ok((await js.text()).includes('function'), 'decodes to the script');
+  const again = await fetch(`${base}/app.js`, { headers: { 'accept-encoding': 'gzip', 'if-none-match': js.headers.get('etag') } });
+  assert.equal(again.status, 304);
+  const plain = await fetch(`${base}/app.js`, { headers: { 'accept-encoding': 'identity' } });
+  assert.equal(plain.headers.get('content-encoding'), null, 'clients without gzip get the plain file');
+  assert.equal((await zac.req('GET', `/media/thumb/${(await zac.get('/api/photos?limit=1')).photos[0].id}`)).headers.get('content-encoding'), null, 'images are left alone');
+});
+
 test('logout ends the session; SPA fallback serves index.html', async () => {
   await zac.post('/api/auth/logout');
   assert.equal((await zac.json('GET', '/api/photos')).status, 401);
