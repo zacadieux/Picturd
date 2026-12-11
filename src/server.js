@@ -103,7 +103,17 @@ app.post('/api/auth/logout', (req, res) => { auth.destroySession(req, res); res.
 app.use(['/api', '/media'], auth.requireUser);
 
 // ---------- Profile ----------
+// Counting a big library takes tens of ms, so the answer is kept until the database changes.
+const statsCache = new Map();
 function userStats(uid) {
+  const version = dbVersion(), hit = statsCache.get(uid);
+  if (hit?.version === version) return hit.stats;
+  if (statsCache.size > 200) statsCache.clear();
+  const stats = countUserStats(uid);
+  statsCache.set(uid, { version, stats });
+  return stats;
+}
+function countUserStats(uid) {
   const own = db.prepare(`SELECT COUNT(*) FILTER (WHERE media_type = 'image') AS photos, COUNT(*) FILTER (WHERE media_type = 'video') AS videos,
     IFNULL(SUM(size), 0) AS bytes, (SELECT COUNT(*) FROM albums WHERE user_id = ?) AS albums FROM photos WHERE user_id = ? AND deleted_at IS NULL`).get(uid, uid);
   const drive = db.prepare(`SELECT COUNT(*) AS n FROM photos WHERE source_id IN (${ACCESSIBLE_SOURCES})`).get(uid);
@@ -350,6 +360,11 @@ const PHOTO_SELECT = `SELECT p.*, s.name AS source_name,
   FROM photos p LEFT JOIN sources s ON s.id = p.source_id`;
 // Same, minus anything in the trash: what timelines, albums and favorites work with.
 const LIVE = `(${VISIBLE} AND p.deleted_at IS NULL)`;
+// The same test written so SQLite can't answer it from the user and drive indexes (the leading +).
+// It then walks the newest-first index and stops once a page is full, instead of collecting and
+// sorting everything the person can see: at 100k items a page went from about 80 ms to about 1 ms.
+// That only pays when the person sees a fair share of the library (see walkTimeline).
+const LIVE_WALK = `((+p.user_id = ? OR +p.source_id IN (${ACCESSIBLE_SOURCES})) AND p.deleted_at IS NULL)`;
 // Items can also be seen through an album: one you own or that's shared with you, as long as
 // whoever added the item to it can still see it (2 params: the user id twice).
 const VISIBLE_TO = (alias, who) => `${alias}.deleted_at IS NULL AND (${alias}.user_id = ${who} OR ${alias}.source_id IN (SELECT sa.source_id FROM source_access sa
@@ -465,11 +480,16 @@ app.get('/api/photos', (req, res) => {
     join = 'JOIN album_photos ap ON ap.photo_id = p.id AND ap.album_id = ? JOIN albums a ON a.id = ap.album_id'; joinParams.push(+req.query.album);
     where.unshift(VISIBLE_TO('p', 'COALESCE(ap.added_by, a.user_id)'));
   } else if (req.query.trash === '1') { where.unshift(MY_TRASH); params.unshift(uid, uid); }
-  else { where.unshift(LIVE); params.unshift(uid, uid); }
+  else {
+    const walk = !req.query.favorite && !req.query.source && (req.query.type === 'video' || walkTimeline(uid, Math.min(+req.query.limit || 200, 2000)));
+    where.unshift(walk ? LIVE_WALK : LIVE); params.unshift(uid, uid);
+  }
   // Favorites are few next to a whole library, so start from them: walking the timeline index and
   // checking each item took about 35 ms at 100k items; this takes about 3 ms.
   if (req.query.favorite === '1') { where.push('p.id IN (SELECT photo_id FROM favorites WHERE user_id = ?)'); params.push(uid); }
-  if (req.query.type === 'video' || req.query.type === 'image') { where.push('media_type = ?'); params.push(req.query.type); }
+  // Written out (not a ? parameter) so SQLite can use the videos-only index.
+  if (req.query.type === 'video') where.push("media_type = 'video'");
+  else if (req.query.type === 'image') where.push("media_type = 'image'");
   if (req.query.source === 'uploads') { where.push('p.user_id = ?'); params.push(uid); }
   else if (req.query.source) { where.push('p.source_id = ?'); params.push(+req.query.source); }
   if (req.query.from) { where.push('taken_at >= ?'); params.push(req.query.from); }
@@ -624,18 +644,26 @@ const timelineStmts = {
   uploads: db.prepare(`SELECT substr(taken_at,1,7) AS month, COUNT(*) AS count FROM photos p WHERE ${LIVE} AND p.source_id IS NULL GROUP BY month ORDER BY month DESC`),
 };
 const timelineCache = new Map();
-app.get('/api/timeline', (req, res) => {
-  const kind = req.query.source === 'uploads' ? 'uploads' : 'all';
-  const key = `${req.user.id}:${kind}`, version = dbVersion();
+function timeline(uid, kind = 'all') {
+  const key = `${uid}:${kind}`, version = dbVersion();
   let hit = timelineCache.get(key);
   if (!hit || hit.version !== version) {
-    const rows = timelineStmts[kind].all(req.user.id, req.user.id);
+    const rows = timelineStmts[kind].all(uid, uid);
     hit = { version, body: { months: rows, total: rows.reduce((s, r) => s + r.count, 0) } };
     if (timelineCache.size > 200) timelineCache.clear();
     timelineCache.set(key, hit);
   }
-  res.json(hit.body);
-});
+  return hit.body;
+}
+app.get('/api/timeline', (req, res) => res.json(timeline(req.user.id, req.query.source === 'uploads' ? 'uploads' : 'all')));
+// Walking the whole library newest first reads about (library size / what you see) rows per item
+// shown; sorting what you see reads all of it once. Walk when that's cheaper, e.g. one person's
+// library or shared drives, and sort for someone who sees a small corner of a big server.
+const maxIdStmt = db.prepare('SELECT MAX(id) AS n FROM photos');
+function walkTimeline(uid, limit) {
+  const seen = timeline(uid).total, all = maxIdStmt.get().n || 0;
+  return seen > 0 && seen * seen >= limit * all;
+}
 
 // ---------- Duplicates ----------
 // Groups of items that are the same file, or look the same, among what this person can see.

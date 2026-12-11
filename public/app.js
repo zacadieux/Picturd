@@ -48,6 +48,8 @@ const fmtDayYear = new Intl.DateTimeFormat(undefined, { weekday: 'short', month:
 const fmtLong = new Intl.DateTimeFormat(undefined, { dateStyle: 'long' });
 const fmtTime = new Intl.DateTimeFormat(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
 const fmtViewer = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+// Phones: the viewer's top bar is full of buttons, so show just the date (the time is under Info).
+const fmtViewerShort = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 function dayLabel(s) {
   const d = parseLocal(s), now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -438,16 +440,30 @@ $('#scrubber').addEventListener('click', async (e) => {
     await loadMore(token, 1000);
   }
   const h = view.querySelector(`.month-h[data-month="${month}"]`);
-  if (h) window.scrollTo({ top: h.getBoundingClientRect().top + window.scrollY - parseInt(getComputedStyle(document.documentElement).getPropertyValue('--top')) + 1, behavior: 'smooth' });
+  if (!h) return;
+  const top = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--top')) - 1;
+  const off = () => h.getBoundingClientRect().top - top;
+  // Months out of view only have an estimated height until they're drawn (content-visibility), so
+  // a long jump lands, lets the months around it draw, and corrects until the heading holds still.
+  if (Math.abs(off()) < innerHeight * 2) return window.scrollTo({ top: scrollY + off(), behavior: 'smooth' });
+  for (let i = 0, still = 0; i < 30 && still < 4 && token === state.route; i++) {
+    if (Math.abs(off()) > 1) { window.scrollTo({ top: scrollY + off(), behavior: 'instant' }); still = 0; } else still++;
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  }
 });
 let scrollRaf;
 window.addEventListener('scroll', () => { cancelAnimationFrame(scrollRaf); scrollRaf = requestAnimationFrame(updateScrubberCurrent); }, { passive: true });
 function updateScrubberCurrent() {
   if ($('#scrubber').hidden) return;
-  let cur = null;
-  for (const h of $$('.month-h')) { if (h.getBoundingClientRect().top <= 120) cur = h.dataset.month; else break; }
-  cur ??= $('.month-h')?.dataset.month;
-  $$('#scrubber .mo').forEach((m) => m.classList.toggle('cur', m.dataset.month === cur));
+  // Month headings are in date order, so find the last one above the fold by halving instead of
+  // measuring every heading on each scroll frame.
+  const hs = view.getElementsByClassName('month-h');
+  let lo = 0, hi = hs.length - 1, at = 0;
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (hs[mid].getBoundingClientRect().top <= 120) { at = mid; lo = mid + 1; } else hi = mid - 1; }
+  const cur = hs[at]?.dataset.month, mark = $('#scrubber .mo.cur');
+  if (mark?.dataset.month === cur) return;
+  mark?.classList.toggle('cur', false);
+  $(`#scrubber .mo[data-month="${cur}"]`)?.classList.add('cur');
 }
 
 // ---------- Selection ----------
@@ -456,11 +472,14 @@ function syncSelection() {
   document.body.classList.toggle('selecting', n > 0);
   $('#selbar').hidden = n === 0;
   $('#selCount').textContent = `${n} selected`;
-  $$('.tile', view).forEach((t) => t.classList.toggle('selected', state.selected.has(+t.dataset.id)));
-  $$('.day-group', view).forEach((g) => {
-    const tiles = $$('.tile', g);
-    g.classList.toggle('allsel', tiles.length > 0 && tiles.every((t) => t.classList.contains('selected')));
-  });
+  // Only touch the tiles that changed, and recheck only their days: a long scroll holds thousands
+  // of tiles, and every tap used to restyle all of them.
+  const changed = new Set();
+  for (const t of view.getElementsByClassName('tile')) {
+    const on = state.selected.has(+t.dataset.id);
+    if (on !== t.classList.contains('selected')) { t.classList.toggle('selected', on); const g = t.closest('.day-group'); if (g) changed.add(g); }
+  }
+  changed.forEach((g) => { const tiles = g.getElementsByClassName('tile'); g.classList.toggle('allsel', tiles.length > 0 && [...tiles].every((t) => t.classList.contains('selected'))); });
   const ids = [...state.selected];
   $('#selFav').textContent = ids.length && ids.every((id) => state.byId.get(id)?.favorite) ? 'Unfavorite' : 'Favorite';
 }
@@ -1368,7 +1387,7 @@ function showItem() {
     hi.onload = () => { if (state.photos[vIndex]?.id === p.id) vImg.src = hi.src; };
   }
   $('#vTitle').textContent = p.original_name;
-  $('#vSub').textContent = fmtViewer.format(parseLocal(p.taken_at)) + (isVideo ? ` · ${fmtDur(p.duration)}` : '');
+  $('#vSub').textContent = (matchMedia('(max-width: 760px)').matches ? fmtViewerShort : fmtViewer).format(parseLocal(p.taken_at)) + (isVideo ? ` · ${fmtDur(p.duration)}` : '');
   $('#vCount').textContent = `${vIndex + 1} / ${state.next ? `${state.photos.length}+` : state.photos.length}`;
   $('#vFav').classList.toggle('on', p.favorite);
   $('#vDelete').hidden = !canDelete(p);

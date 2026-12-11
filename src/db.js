@@ -256,6 +256,8 @@ if (db.pragma('user_version', { simple: true }) < 9) {
 // The timeline mixes uploads and drives, so it pages through all photos by date. Without this
 // index every page sorted the whole table (about 80 ms at 200k items; about 1 ms with it).
 db.exec('CREATE INDEX IF NOT EXISTS idx_photos_taken_all ON photos(taken_at DESC, id DESC)');
+// The Videos page walks only the videos, newest first, instead of every item looking for them.
+db.exec("CREATE INDEX IF NOT EXISTS idx_photos_videos ON photos(taken_at DESC, id DESC) WHERE media_type = 'video'");
 
 // Changes whenever the database does: through this process (total_changes) or another one, such
 // as `node src/import.js` (data_version). Cached query results compare it to know they are stale.
