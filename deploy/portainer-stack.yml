@@ -31,6 +31,9 @@ services:
       # Add :ro to the end of a line to make it read-only.
       - /mnt:/drives/mnt
       - /media:/drives/media
+      # Built-in updater: lets "Update now" in Settings > Server install new versions with one click.
+      # It gives Picturd admins control of Docker on this machine; leave it out to update in Portainer instead.
+      # - /var/run/docker.sock:/var/run/docker.sock
       # Add more as needed, for example:
       # - /volume1/photo:/drives/photo             # Synology
       # - /srv/photos:/drives/photos:ro            # read-only
