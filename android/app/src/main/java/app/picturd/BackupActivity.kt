@@ -106,6 +106,8 @@ class BackupActivity : AppCompatActivity() {
         bindSwitch(R.id.charging, prefs.chargingOnly) { prefs.chargingOnly = it }
 
         findViewById<TextView>(R.id.account).text = "Signed in as ${prefs.username} on ${prefs.server.removePrefix("https://").removePrefix("http://")}"
+        findViewById<TextView>(R.id.appVersion).text = "Picturd for Android ${BuildConfig.VERSION_NAME}"
+        findViewById<Button>(R.id.checkUpdate).setOnClickListener { AppUpdater.checkNow(this, this) }
         findViewById<Button>(R.id.signOut).setOnClickListener {
             AlertDialog.Builder(this)
                 .setMessage("Sign out? Backups stop until you sign in again. Nothing on the server is deleted.")

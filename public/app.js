@@ -97,6 +97,8 @@ const phoneApp = window.PicturdApp || null;
 if (phoneApp) {
   $('#phoneBackupBtn').hidden = false;
   $('#phoneBackupBtn').onclick = () => phoneApp.openBackup();
+  // Android app 1.0.N with the built-in updater.
+  if (phoneApp.checkForUpdate) { $('#appUpdateBtn').hidden = false; $('#appUpdateBtn').onclick = () => phoneApp.checkForUpdate(); }
   $('#shortcutsBtn').hidden = true;
 }
 

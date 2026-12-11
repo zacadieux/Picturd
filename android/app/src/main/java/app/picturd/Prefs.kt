@@ -74,6 +74,14 @@ class Prefs(context: Context) {
         get() = p.getString("last_message", "") ?: ""
         set(v) = p.edit().putString("last_message", v).apply()
 
+    // Built-in updater: when it last looked, and a version the person chose to skip.
+    var lastUpdateCheck: Long
+        get() = p.getLong("last_update_check", 0)
+        set(v) = p.edit().putLong("last_update_check", v).apply()
+    var skippedBuild: Int
+        get() = p.getInt("skipped_build", 0)
+        set(v) = p.edit().putInt("skipped_build", v).apply()
+
     fun signOut() {
         p.edit().remove("token").putBoolean("backup_on", false).apply()
     }
