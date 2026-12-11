@@ -70,6 +70,10 @@ To back up, copy the `data` folder (stop the container first, or use `sqlite3 pi
 | `PICTURD_DRIVES_ROOT` | `/drives` | Drives must be mounted inside this folder (comma-separate several roots) |
 | `TRUST_PROXY` | empty | Set to `1` behind a reverse proxy so client IPs and secure cookies work |
 | `PICTURD_IMPORT_DIR` | `./import` | Folder mounted read-only at `/import` for bulk import |
+| `PICTURD_UPDATE_URL` | the `server-latest` release's `latest.json` | Where the built-in updater checks for new versions (`off` to turn it off) |
+| `PICTURD_UPDATE_WEBHOOK` | empty | Redeploy webhook that **Update now** calls when the Docker socket isn't mounted |
+
+Built-in updater: admins see new versions in **Settings → Server**. Mount `/var/run/docker.sock:/var/run/docker.sock` to install them with one click (see [deploy/PORTAINER.md](deploy/PORTAINER.md#updating)).
 
 ### Import an existing photo folder
 

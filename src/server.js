@@ -11,6 +11,7 @@ const auth = require('./auth');
 const { planZip, streamZip } = require('./zip');
 const dupes = require('./dupes');
 const { gzipResponses, staticGzip } = require('./compress');
+const updater = require('./updater');
 
 const PORT = +process.env.PORT || 3000;
 // Subquery: ids of enabled drives a user (bound parameter) can see.
@@ -33,7 +34,8 @@ app.use((req, res, next) => { req.body ??= {}; next(); });
 app.use(auth.sameOrigin);
 app.use(auth.loadUser);
 
-app.get('/healthz', (req, res) => res.json({ ok: true }));
+// The version lets the web page notice when an update has restarted the server.
+app.get('/healthz', (req, res) => res.json({ ok: true, version: VERSION }));
 
 const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{1,31}$/i;
 const COLORS = ['#1f7a78', '#c2453d', '#e07a2f', '#7a5cc2', '#2f6fd6', '#3f8f4a', '#b8407e', '#5d6b73'];
@@ -152,6 +154,14 @@ app.get('/api/server', auth.requireAdmin, (req, res) => {
     users: db.prepare('SELECT COUNT(*) AS n FROM users').get().n,
     db_bytes: (() => { try { return fs.statSync(path.join(DIRS.root, 'picturd.db')).size; } catch { return null; } })(),
   });
+});
+
+// ---------- Built-in updater (admins) ----------
+const sendUpdate = async (res) => res.json(await updater.status());
+app.get('/api/update', auth.requireAdmin, (req, res) => sendUpdate(res));
+app.post('/api/update/check', auth.requireAdmin, async (req, res) => { await updater.check(); sendUpdate(res); });
+app.post('/api/update/apply', auth.requireAdmin, async (req, res) => {
+  try { await updater.apply(); sendUpdate(res); } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
 });
 
 // ---------- User management (admins) ----------
@@ -899,6 +909,7 @@ purgeExpiredTrash();
 if (require.main === module) {
   const server = app.listen(PORT, () => console.log(`Picturd listening on http://0.0.0.0:${PORT} (data: ${DIRS.root}, drives under: ${drives.ROOTS.join(', ')})`));
   drives.startScheduler();
+  updater.start();
   setTimeout(() => dupes.runBackfill().catch((e) => console.error('Fingerprinting:', e.message)), 15000).unref();
   setInterval(auth.pruneSessions, 6 * 3600e3).unref();
   setInterval(purgeExpiredTrash, 3600e3).unref();

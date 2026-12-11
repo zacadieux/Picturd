@@ -122,6 +122,17 @@ class MainActivity : AppCompatActivity() {
             }
         }
         Backup.schedule(this)
+        // Built-in updater: offer a new version of the app now and then, and show what the installer says.
+        if (savedInstanceState == null) AppUpdater.checkQuietly(this, this)
+        lifecycleScope.launch {
+            AppUpdater.events.collect { msg ->
+                if (msg == null) return@collect
+                AppUpdater.events.value = null
+                androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setMessage(msg)
+                    .setPositiveButton("Download") { _, _ -> AppUpdater.openLink(this@MainActivity, AppUpdater.APK_URL) }
+                    .setNegativeButton("Close", null).show()
+            }
+        }
         // First time: go straight to backup setup.
         if (savedInstanceState == null && !prefs.configured) startActivity(Intent(this, BackupActivity::class.java))
     }
@@ -173,6 +184,9 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface fun upload(albumId: String) = runOnUiThread {
             openUpload(albumId.toLongOrNull() ?: 0L)
         }
+        /** The page's "App updates" menu item. */
+        @JavascriptInterface fun checkForUpdate() = runOnUiThread { AppUpdater.checkNow(this@MainActivity, this@MainActivity) }
+        @JavascriptInterface fun appVersion(): String = BuildConfig.VERSION_NAME
         @JavascriptInterface fun download(url: String) = runOnUiThread {
             if (url.startsWith(prefs.server + "/")) download(url, null, "application/zip")
         }

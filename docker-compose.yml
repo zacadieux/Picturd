@@ -32,6 +32,9 @@ services:
       # Add :ro to a line to make it read-only.
       - /mnt:/drives/mnt
       - /media:/drives/media
+      # Built-in updater: lets "Update now" in Settings > Server install new versions with one click.
+      # It gives Picturd admins control of Docker on this machine; leave it out to update in Portainer instead.
+      # - /var/run/docker.sock:/var/run/docker.sock
       # - /volume1/photo:/drives/photo   # Synology
       # Optional: a folder of existing photos/videos to bulk-import (read-only).
       #   docker compose exec picturd node src/import.js --user <username> /import

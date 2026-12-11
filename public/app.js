@@ -97,6 +97,8 @@ const phoneApp = window.PicturdApp || null;
 if (phoneApp) {
   $('#phoneBackupBtn').hidden = false;
   $('#phoneBackupBtn').onclick = () => phoneApp.openBackup();
+  // Android app 1.0.N with the built-in updater.
+  if (phoneApp.checkForUpdate) { $('#appUpdateBtn').hidden = false; $('#appUpdateBtn').onclick = () => phoneApp.checkForUpdate(); }
   $('#shortcutsBtn').hidden = true;
 }
 
@@ -146,6 +148,7 @@ function startApp(user) {
   applySettings();
   loadStats();
   loadDriveNav();
+  setTimeout(announceUpdate, 3000);
   const start = user.settings?.startPage;
   if (start && start !== 'timeline' && (!location.hash || location.hash === '#/')) { location.hash = `#/${start}`; return; }
   route();
@@ -921,7 +924,8 @@ async function renderSettings(section) {
     const row = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`;
     view.innerHTML = `<div class="cards">
       <div class="card">
-        <div class="card-head"><h2>Picturd ${esc(srv.version)}</h2><a class="btn ghost" href="https://github.com/zacadieux/Picturd/releases" target="_blank" rel="noopener">What's new</a></div>
+        <div class="card-head"><h2>Picturd ${esc(srv.version)}</h2><a class="btn ghost" href="https://github.com/zacadieux/Picturd/blob/main/CHANGELOG.md" target="_blank" rel="noopener">What's new</a></div>
+        <div id="updateBox" class="update-box"><p class="muted small">Checking for updates…</p></div>
         <div class="stat-row">
           <div class="stat"><b>${srv.users.toLocaleString()}</b><small>Users</small></div>
           <div class="stat"><b>${srv.uploads.toLocaleString()}</b><small>Uploaded items</small></div>
@@ -941,7 +945,102 @@ async function renderSettings(section) {
       </dl><p class="muted small">These come from the container's environment variables. Change them in your Portainer stack, then update the stack.</p></div>
       </div>`;
     inSettings(section);
+    loadUpdateBox(token);
   }
+}
+
+// ---------- Built-in updater (Settings > Server) ----------
+// The server checks a small latest.json every few hours. When a newer version is out, admins see
+// it here with its notes and can install it with one click; the page reloads on the new version.
+let updatePoll = null;
+async function loadUpdateBox(token, force) {
+  clearTimeout(updatePoll);
+  let u;
+  try { u = await api(force ? '/api/update/check' : '/api/update', force ? { method: 'POST' } : {}); }
+  catch (e) { if (token === state.route && $('#updateBox')) $('#updateBox').innerHTML = `<p class="muted small">Couldn't check for updates: ${esc(e.message)}</p>`; return; }
+  if (token !== state.route || !$('#updateBox')) return;
+  if (!force && u.enabled && !u.checked_at) return loadUpdateBox(token, true); // the server hasn't checked yet since it started
+  renderUpdateBox(u, token);
+}
+
+function renderUpdateBox(u, token) {
+  const box = $('#updateBox'); if (!box) return;
+  const job = u.job || { state: 'idle' };
+  const v = u.latest?.version;
+  const busy = job.state === 'pulling' || job.state === 'restarting';
+  const notes = u.latest?.notes ? `<div class="update-notes">${esc(u.latest.notes)}</div>` : '';
+  const how = {
+    'no-docker': `To update with one click, give Picturd access to Docker: add <code>- /var/run/docker.sock:/var/run/docker.sock</code> under <code>volumes:</code> in your Portainer stack and update the stack once. This lets Picturd admins manage Docker on this machine. Until then, update in Portainer: open the stack, then <b>Update the stack</b> with <b>Re-pull image</b> turned on.`,
+  }[u.apply?.reason] || esc(u.apply?.detail || 'Update the stack in Portainer with Re-pull image turned on.');
+  let html = '';
+  if (job.state === 'pulling') {
+    const pct = job.total ? Math.min(100, Math.round((job.current / job.total) * 100)) : 0;
+    html = `<p><b>Downloading Picturd ${esc(v || '')}…</b> ${job.total ? `${fmtSize(job.current)} of ${fmtSize(job.total)}` : ''}</p><div class="disk"><i style="width:${pct}%"></i></div>`;
+  } else if (job.state === 'restarting') {
+    html = `<p><b>Restarting on the new version…</b></p><p class="muted small">This page reloads by itself when Picturd is back, usually within a minute.</p>`;
+  } else if (!u.enabled) {
+    html = `<p class="muted small">Update checks are off (PICTURD_UPDATE_URL).</p>`;
+  } else if (u.available) {
+    html = `<div class="update-head"><span class="tag">New</span><b>Picturd ${esc(v)} is available</b></div>${notes}
+      ${u.apply?.method ? '' : `<p class="muted small">${how}</p>`}
+      <div class="row">${u.apply?.method ? '<button class="btn primary" id="updateNow">Update now</button>' : ''}<button class="btn ghost" id="updateCheck">Check again</button></div>`;
+  } else {
+    html = `<div class="row update-row"><span class="muted small">${u.error ? `Couldn't check for updates: ${esc(u.error)}` : `You're on the newest version. Checked ${timeAgo(u.checked_at)}.`}</span><button class="btn ghost" id="updateCheck">Check for updates</button></div>`;
+  }
+  if (job.state === 'failed') html += `<p class="form-error">The update didn't work: ${esc(job.message)}</p>`;
+  if (job.state === 'current') html += `<p class="muted small">${esc(job.message)}</p>`;
+  const last = u.last;
+  if (!busy && last?.state === 'failed') html += `<p class="form-error">The last update didn't work, so Picturd went back to ${esc(last.from || u.current)}: ${esc(last.error || 'unknown error')}</p>`;
+  else if (!busy && ['done', 'running'].includes(last?.state) && last.from && last.from !== u.current) html += `<p class="muted small">Updated from ${esc(last.from)} ${timeAgo(last.at)}.</p>`;
+  box.innerHTML = html;
+
+  const check = $('#updateCheck');
+  if (check) check.onclick = () => { check.disabled = true; check.textContent = 'Checking…'; loadUpdateBox(token, true); };
+  const now = $('#updateNow');
+  if (now) now.onclick = async () => {
+    if (!(await confirmModal(`Update to Picturd ${v}?`, 'Picturd downloads the new version, then restarts on it. Uploads and scans in progress stop for about a minute. If the new version doesn\'t start, Picturd goes back to this one.', 'Update now'))) return;
+    now.disabled = true;
+    try { renderUpdateBox(await api('/api/update/apply', { method: 'POST' }), token); }
+    catch (e) { toast(e.message); now.disabled = false; return; }
+    followUpdate(u.current, token);
+  };
+  if (busy) followUpdate(u.current, token);
+}
+
+// Polls while an update downloads and restarts the server. Reloads once a new version answers.
+let updateFollowing = false;
+function followUpdate(fromVersion, token) {
+  if (updateFollowing) return;
+  updateFollowing = true;
+  let sawDown = false;
+  const started = Date.now();
+  const tick = async () => {
+    let u = null;
+    try { u = await api('/api/update'); } catch { sawDown = true; }
+    if (u && u.current !== fromVersion) { location.reload(); return; }
+    if (u && token === state.route) renderUpdateBox(u, Symbol('quiet'));
+    const busy = !u || ['pulling', 'restarting'].includes(u.job?.state);
+    if ((u && sawDown) || (!busy && u) || Date.now() - started > 5 * 60e3) {
+      updateFollowing = false;
+      if (u && token === state.route) renderUpdateBox(u, token);
+      else if (!u && $('#updateBox')) $('#updateBox').innerHTML = '<p class="form-error">Picturd hasn\'t come back yet. Check the stack in Portainer.</p>';
+      return;
+    }
+    updatePoll = setTimeout(tick, 2000);
+  };
+  updatePoll = setTimeout(tick, 1500);
+}
+
+// Admins hear about a new version once, wherever they are in the app.
+async function announceUpdate() {
+  if (!state.user?.is_admin) return;
+  try {
+    const u = await api('/api/update');
+    $('#serverLink').classList.toggle('has-update', !!u.available);
+    if (!u.available || localStorage.getItem('picturd.updateSeen') === u.latest.version) return;
+    localStorage.setItem('picturd.updateSeen', u.latest.version);
+    if (!/^#\/settings\/server/.test(location.hash)) toast(`Picturd ${u.latest.version} is available`, { label: 'See', run: () => (location.hash = '#/settings/server') });
+  } catch {}
 }
 
 // ---------- Users (admin) ----------

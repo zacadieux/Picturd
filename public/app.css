@@ -621,3 +621,16 @@ button.link { background: none; border: 0; padding: 0; color: var(--accent); fon
   .ed-col > .ed-slider { margin-top: 4px; }
   .ed-slider input { height: 36px; }
 }
+
+/* Built-in updater (Settings > Server) */
+.update-box { margin: -4px 0 4px; }
+.update-box p { margin: 6px 0; }
+.update-box .row { justify-content: flex-start; margin-top: 10px; }
+.update-box .update-row { justify-content: space-between; margin-top: 0; }
+.update-box .disk { margin: 8px 0 4px; }
+.update-box .form-error { margin: 10px 0 0; }
+.update-head { display: flex; align-items: center; gap: 4px; }
+.update-head .tag { margin: 0 6px 0 0; vertical-align: 0; }
+.update-notes { white-space: pre-line; font-size: 14px; color: var(--ink); background: var(--panel-2); border-radius: 8px; padding: 10px 12px; margin: 10px 0 0; max-height: 220px; overflow: auto; }
+#serverLink.has-update { position: relative; }
+#serverLink.has-update::after { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); margin-left: auto; }

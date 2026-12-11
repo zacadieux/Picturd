@@ -6,9 +6,14 @@ name: Android app
 #   https://github.com/<owner>/<repo>/releases/download/android-latest/picturd.apk
 # Pull requests from this repository publish a test build on the "android-preview" pre-release.
 #
+# It also publishes latest.json there, which the app's built-in updater reads.
+#
 # Signing: add the repository secrets ANDROID_KEYSTORE_BASE64 (a base64 .jks file) and
 # ANDROID_KEYSTORE_PASSWORD (key alias "picturd", same password). Without them the APK is
-# signed with a throwaway debug key, and each new build has to be installed fresh.
+# signed with a throwaway debug key, and each new build has to be installed fresh (the in-app
+# updater can only install builds signed with the same key). To make a key:
+#   keytool -genkeypair -keystore picturd.jks -alias picturd -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Picturd"
+#   base64 -w0 picturd.jks   # paste as ANDROID_KEYSTORE_BASE64; the password as ANDROID_KEYSTORE_PASSWORD
 on:
   push:
     branches: [main]
@@ -32,6 +37,8 @@ jobs:
         working-directory: android
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 100   # for the update notes: the newest commit that changed the app
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -55,6 +62,20 @@ jobs:
           chmod +x gradlew
           ./gradlew --no-daemon assembleRelease
           cp app/build/outputs/apk/release/app-release.apk picturd.apk
+      # The app's built-in updater (AppUpdater.kt) reads this to offer new versions. "signer" lets it
+      # tell ahead of time when a build can't install over the one on the phone (a different key).
+      - name: Update manifest (latest.json)
+        env:
+          BUILD: ${{ github.run_number }}
+        run: |
+          apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
+          signer=$("$apksigner" verify --print-certs picturd.apk | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
+          notes=$(git log -1 --no-merges --format=%s -- .)
+          jq -n --argjson build "$BUILD" --arg version "1.0.$BUILD" --arg notes "$notes" \
+            --arg sha256 "$(sha256sum picturd.apk | cut -d' ' -f1)" --argjson size "$(stat -c%s picturd.apk)" \
+            --arg signer "$signer" --arg date "$(date -u +%FT%TZ)" \
+            '{build: $build, version: $version, notes: $notes, apk: "picturd.apk", sha256: $sha256, size: $size, signer: $signer, date: $date}' > latest.json
+          cat latest.json
       - uses: actions/upload-artifact@v4
         with:
           name: picturd-apk
@@ -67,6 +88,8 @@ jobs:
           gh release view android-latest >/dev/null 2>&1 || \
             gh release create android-latest --title "Picturd for Android" --notes "The newest Android app, built from main. Download picturd.apk on your phone and open it to install." --latest=false
           gh release upload android-latest picturd.apk --clobber
+          # After the APK, so a phone never sees the new version before its file is there.
+          gh release upload android-latest latest.json --clobber
       - name: Publish a test build on the android-preview pre-release
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         env:
