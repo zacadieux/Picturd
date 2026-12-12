@@ -103,6 +103,16 @@ app.post('/api/auth/logout', (req, res) => { auth.destroySession(req, res); res.
 app.use(['/api', '/media'], auth.requireUser);
 
 // ---------- Profile ----------
+// Answers that only change with the database, kept until it does (dbVersion), per key.
+const memoCache = new Map();
+function memo(key, fn) {
+  const version = dbVersion(), hit = memoCache.get(key);
+  if (hit?.version === version) return hit.value;
+  if (memoCache.size > 500) memoCache.clear();
+  const value = fn();
+  memoCache.set(key, { version, value });
+  return value;
+}
 // Counting a big library takes tens of ms, so the answer is kept until the database changes.
 const statsCache = new Map();
 function userStats(uid) {
@@ -162,7 +172,8 @@ app.get('/api/server', auth.requireAdmin, (req, res) => {
     version: VERSION, node: process.version, data_dir: DIRS.root, drive_roots: drives.ROOTS, trash_days: TRASH_DAYS,
     max_upload_mb: MAX_UPLOAD_MB, disk, ...totals,
     users: db.prepare('SELECT COUNT(*) AS n FROM users').get().n,
-    db_bytes: (() => { try { return fs.statSync(path.join(DIRS.root, 'picturd.db')).size; } catch { return null; } })(),
+    // Recent writes sit in picturd.db-wal until SQLite folds them in, so count both files.
+    db_bytes: ['', '-wal'].reduce((n, ext) => { try { return n + fs.statSync(path.join(DIRS.root, `picturd.db${ext}`)).size; } catch { return n; } }, 0) || null,
   });
 });
 
@@ -402,7 +413,10 @@ const ownedIds = (req, ids, trashed = false) => {
     return canDeleteDrive(req, p) && !!visible.get(id, req.user.id, req.user.id);
   });
 };
-const MY_TRASH = '(p.deleted_at IS NOT NULL AND (p.user_id = ? OR p.deleted_by = ?))'; // 2 params: your id twice
+// 2 params: your id twice. Written as a lookup in the trash-only index: as a plain condition, SQLite
+// walked the whole timeline index to keep the date order (about 55 ms at 100k items, even with an
+// empty trash).
+const MY_TRASH = '(p.id IN (SELECT id FROM photos WHERE deleted_at IS NOT NULL AND (user_id = ? OR deleted_by = ?)))';
 const trashIds = db.transaction((ids, by = null) => { const st = db.prepare("UPDATE photos SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), deleted_by = ? WHERE id = ?"); ids.forEach((id) => st.run(by, id)); });
 const restoreIds = db.transaction((ids) => { const st = db.prepare('UPDATE photos SET deleted_at = NULL, deleted_by = NULL WHERE id = ?'); ids.forEach((id) => st.run(id)); });
 // One transaction for the rows (emptying a big trash was one disk sync per item), then the files.
@@ -668,13 +682,27 @@ function walkTimeline(uid, limit) {
 // ---------- Duplicates ----------
 // Groups of items that are the same file, or look the same, among what this person can see.
 const groupKey = (g) => g.map((p) => p.id).sort((a, b) => a - b).join(',');
+const dupeLiteStmt = db.prepare(`SELECT p.id, p.qhash, p.phash, p.media_type FROM photos p WHERE ${LIVE}`);
+const dupeRowsStmt = db.prepare('SELECT p.*, s.name AS source_name FROM photos p LEFT JOIN sources s ON s.id = p.source_id WHERE p.id IN (SELECT value FROM json_each(?))');
+const unfingerprintedStmt = db.prepare('SELECT 1 FROM photos WHERE qhash IS NULL OR phash IS NULL LIMIT 1');
 app.get('/api/duplicates', (req, res) => {
+  // Kept until the database changes: grouping a big library takes a few hundred ms.
+  const body = memo(`dupes:${req.user.id}:${+req.query.limit || 300}`, () => {
+    if (!dupes.backfill.running && unfingerprintedStmt.get()) dupes.runBackfill();
+    return duplicatesFor(req);
+  });
+  res.json({ ...body, checking: dupes.backfill.running ? { done: dupes.backfill.done, total: dupes.backfill.total } : null });
+});
+function duplicatesFor(req) {
   const uid = req.user.id;
-  if (!dupes.backfill.running && db.prepare('SELECT 1 FROM photos WHERE qhash IS NULL OR phash IS NULL LIMIT 1').get()) dupes.runBackfill();
-  const rows = db.prepare(`SELECT p.*, s.name AS source_name FROM photos p LEFT JOIN sources s ON s.id = p.source_id WHERE ${LIVE}`).all(uid, uid);
+  // Group on just the fingerprints, then load full rows for the few items that are in a group:
+  // reading every column of every item took most of the time at 100k items.
+  const found = dupes.groupDuplicates(dupeLiteStmt.all(uid, uid));
+  const full = new Map(dupeRowsStmt.all(JSON.stringify(found.flat().map((r) => r.id))).map((r) => [r.id, r]));
   const dismissed = new Set(db.prepare('SELECT group_key FROM duplicate_dismissals WHERE user_id = ?').all(uid).map((r) => r.group_key));
   const favs = new Set(db.prepare('SELECT photo_id FROM favorites WHERE user_id = ?').all(uid).map((r) => r.photo_id));
-  const groups = dupes.groupDuplicates(rows).map((g) => {
+  const groups = found.map((lite) => {
+    const g = lite.map((r) => full.get(r.id)).filter(Boolean);
     const keep = dupes.pickKeeper(g);
     const exact = g.every((p) => p.qhash && p.qhash === g[0].qhash);
     // What "keep one" would move to the trash: what you can delete (your uploads; for admins,
@@ -691,7 +719,7 @@ app.get('/api/duplicates', (req, res) => {
     .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'exact' ? -1 : 1) || b.reclaim - a.reclaim || (a.photos[0].taken_at < b.photos[0].taken_at ? 1 : -1));
   const sum = (k, f) => groups.filter((g) => !k || g.kind === k).reduce((n, g) => n + f(g), 0);
   const limit = +req.query.limit || 300;
-  res.json({
+  return {
     groups: groups.slice(0, limit),
     total: groups.length,
     exact: { groups: sum('exact', () => 1), removable: sum('exact', (g) => g.removable.length), bytes: sum('exact', (g) => g.reclaim) },
@@ -699,9 +727,8 @@ app.get('/api/duplicates', (req, res) => {
     // Sets only on drives (nothing of yours to trash), and what "delete all" would trash in sets past the limit.
     drive_only: groups.filter((g) => !g.removable.length).length,
     more: groups.slice(limit).map((g) => ({ kind: g.kind, removable: g.removable })),
-    checking: dupes.backfill.running ? { done: dupes.backfill.done, total: dupes.backfill.total } : null,
-  });
-});
+  };
+}
 // "These aren't duplicates": hide this exact group from now on.
 app.post('/api/duplicates/dismiss', (req, res) => {
   const key = String(req.body.key || '');
@@ -816,10 +843,13 @@ const ROLE = `CASE WHEN a.user_id = @me THEN 'owner' WHEN (SELECT can_add FROM a
 const MEMBER = `(a.user_id = @me OR a.id IN (SELECT album_id FROM album_shares WHERE user_id = @me))`;
 const withRole = (sql) => sql.replace('SELECT a.*,', `SELECT a.*, ${ROLE} AS role,`);
 const getAlbum = (req, id) => db.prepare(`${withRole(albumSelect)} WHERE a.id = @id AND ${MEMBER} GROUP BY a.id`).get({ id: +id, me: req.user.id });
+// Counting and dating every album checks each item's visibility (about 90 ms with 50k album
+// items), so the list is kept until the database changes.
+const albumListStmt = db.prepare(`${withRole(albumSelect)} WHERE ${MEMBER} GROUP BY a.id ORDER BY a.user_id = @me DESC, a.created_at DESC`);
 
 app.get('/api/albums', (req, res) => {
   // Yours first (newest first), then albums others shared with you.
-  res.json({ albums: db.prepare(`${withRole(albumSelect)} WHERE ${MEMBER} GROUP BY a.id ORDER BY a.user_id = @me DESC, a.created_at DESC`).all({ me: req.user.id }) });
+  res.json(memo(`albums:${req.user.id}`, () => ({ albums: albumListStmt.all({ me: req.user.id }) })));
 });
 // People you can share with (everyone else on this server).
 app.get('/api/people', (req, res) => {
