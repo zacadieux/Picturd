@@ -30,9 +30,18 @@ function parseQuery(q) {
 
   const pad = (n) => String(n).padStart(2, '0');
   if (type) { where.push('media_type = ?'); params.push(type); }
-  if (year) { where.push("substr(taken_at, 1, 4) = ?"); params.push(year); }
-  if (month) { where.push("substr(taken_at, 6, 2) = ?"); params.push(pad(month)); }
-  if (day) { where.push("substr(taken_at, 9, 2) = ?"); params.push(pad(day)); }
+  // With a year, the date is a range of taken_at, which the timeline index can jump to
+  // (a substr() test has to look at every item). Without one, it's a month or day in any year.
+  if (year) {
+    const [from, to] = !month ? [year, String(+year + 1)]
+      : !day ? [`${year}-${pad(month)}`, month === 12 ? `${+year + 1}-01` : `${year}-${pad(month + 1)}`]
+      : [`${year}-${pad(month)}-${pad(day)}`, `${year}-${pad(month)}-${pad(day)}\uffff`];
+    where.push('taken_at >= ? AND taken_at < ?'); params.push(from, to);
+    if (day && !month) { where.push("substr(taken_at, 9, 2) = ?"); params.push(pad(day)); }
+  } else {
+    if (month) { where.push("substr(taken_at, 6, 2) = ?"); params.push(pad(month)); }
+    if (day) { where.push("substr(taken_at, 9, 2) = ?"); params.push(pad(day)); }
+  }
   for (const t of text) {
     // Drive items also match their folder path, so "rome" finds photos/Rome/... on a drive.
     where.push("(original_name LIKE ? ESCAPE '\\' OR IFNULL(camera,'') LIKE ? ESCAPE '\\' OR IFNULL(lens,'') LIKE ? ESCAPE '\\' OR IFNULL(rel_path,'') LIKE ? ESCAPE '\\')");
