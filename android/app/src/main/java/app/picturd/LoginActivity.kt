@@ -43,7 +43,7 @@ class LoginActivity : AppCompatActivity() {
                 result.onSuccess { (base, login) ->
                     if (base != prefs.server) BackupDb(this@LoginActivity).forget() // another server: start the backup over
                     prefs.server = base; prefs.token = login.token; prefs.username = login.username
-                    startActivity(Intent(this@LoginActivity, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NEW_TASK))
+                    startActivity(Intent(this@LoginActivity, MainActivity::class.java).putExtra(MainActivity.EXTRA_OFFER_BACKUP, true).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NEW_TASK))
                     finish()
                 }.onFailure { e ->
                     btn.isEnabled = true; btn.text = "Sign in"

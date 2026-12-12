@@ -4,13 +4,17 @@ Picturd's built-in updater shows the section for the new version to admins in Se
 so keep each entry short and written for the person running the server. Add a `## <version>`
 section when you bump the version in package.json.
 
-## 0.15.2
+## 0.15.3
 
-- Duplicates page opens much faster on big libraries (about 1.3 s down to well under a second the first time, then instant until something changes).
+- Duplicates page opens much faster on big libraries, and instantly when nothing has changed.
 - Albums and Trash pages load faster on big libraries.
 - Settings > Server shows the real database size (it left out recent changes).
 - Phones: the search box hint is no longer cut off.
 - Safari: the timeline no longer shifts when scrolling back up after a scrubber jump.
+
+## 0.15.2
+
+- Android app: opens on the timeline instead of the phone backup settings. Backup setup is offered once right after signing in, and is always under Phone backup in the menu.
 
 ## 0.15.1
 
