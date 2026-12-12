@@ -1,4 +1,5 @@
 // Picturd frontend: no build step, plain ES modules.
+import { normalizeEdits, isIdentity, applyColor, applySharpen, applyVignette, sharpenRadius, straightenScale, autoAdjust, rotatedSize, FILTERS, ADJUSTMENTS, MAX_STRAIGHTEN } from './editmath.mjs';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const view = $('#view');
@@ -47,6 +48,8 @@ const fmtDayYear = new Intl.DateTimeFormat(undefined, { weekday: 'short', month:
 const fmtLong = new Intl.DateTimeFormat(undefined, { dateStyle: 'long' });
 const fmtTime = new Intl.DateTimeFormat(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
 const fmtViewer = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+// Phones: the viewer's top bar is full of buttons, so show just the date (the time is under Info).
+const fmtViewerShort = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 function dayLabel(s) {
   const d = parseLocal(s), now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -96,6 +99,8 @@ const phoneApp = window.PicturdApp || null;
 if (phoneApp) {
   $('#phoneBackupBtn').hidden = false;
   $('#phoneBackupBtn').onclick = () => phoneApp.openBackup();
+  // Android app 1.0.N with the built-in updater.
+  if (phoneApp.checkForUpdate) { $('#appUpdateBtn').hidden = false; $('#appUpdateBtn').onclick = () => phoneApp.checkForUpdate(); }
   $('#shortcutsBtn').hidden = true;
 }
 
@@ -145,6 +150,7 @@ function startApp(user) {
   applySettings();
   loadStats();
   loadDriveNav();
+  setTimeout(announceUpdate, 3000);
   const start = user.settings?.startPage;
   if (start && start !== 'timeline' && (!location.hash || location.hash === '#/')) { location.hash = `#/${start}`; return; }
   route();
@@ -284,10 +290,9 @@ async function renderMediaView(params, opts = {}) {
   $('.skeleton')?.remove();
   if (!state.photos.length) {
     $('#groups').innerHTML = `<div class="empty"><div class="art">${emptyArt()}</div><h2>${esc(opts.emptyTitle)}</h2><div>${esc(opts.emptyText)}</div>
-      ${opts.upload ? `<button class="btn primary" onclick="document.getElementById('fileInput').click()">${ICON.plus}Upload</button>` : ''}</div>`;
+      ${opts.upload ? `<button class="btn primary" onclick="pickUpload()">${ICON.plus}Upload</button>` : ''}</div>`;
     return;
   }
-  if (!opts.title && !opts.head) {}
   const sub = $('#subline');
   if (sub && !opts.sub && !state.next) sub.textContent = plural(state.photos.length, 'item');
   observeSentinel(token);
@@ -355,12 +360,12 @@ function appendPhotos(photos) {
   }
 }
 
+const tileRatio = (p) => (p.width && p.height ? Math.max(0.5, Math.min(2.6, p.width / p.height)) : 1);
 function tileEl(p) {
   const el = document.createElement('div');
   el.className = 'tile' + (state.selected.has(p.id) ? ' selected' : '');
   el.dataset.id = p.id;
-  const r = p.width && p.height ? Math.max(0.5, Math.min(2.6, p.width / p.height)) : 1;
-  el.style.setProperty('--r', r.toFixed(3));
+  el.style.setProperty('--r', tileRatio(p).toFixed(3));
   const badges = [p.favorite ? `<span class="fav">${ICON.heart}</span>` : '', p.read_only ? `<span class="drv" title="On drive: ${esc(p.source_name || '')}">${ICON.drive}</span>` : '', p.media_type === 'video' ? `<span class="dur">${ICON.play}${fmtDur(p.duration)}</span>` : ''].join('');
   el.innerHTML = `<img loading="lazy" decoding="async" alt="${esc(p.original_name)}" src="/media/thumb/${p.id}?v=${p.v || ''}" onload="this.classList.add('loaded')" onerror="this.classList.add('loaded')">
     <button class="check" aria-label="Select">${ICON.check}</button>${badges ? `<div class="badges">${badges}</div>` : ''}`;
@@ -435,16 +440,30 @@ $('#scrubber').addEventListener('click', async (e) => {
     await loadMore(token, 1000);
   }
   const h = view.querySelector(`.month-h[data-month="${month}"]`);
-  if (h) window.scrollTo({ top: h.getBoundingClientRect().top + window.scrollY - parseInt(getComputedStyle(document.documentElement).getPropertyValue('--top')) + 1, behavior: 'smooth' });
+  if (!h) return;
+  const top = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--top')) - 1;
+  const off = () => h.getBoundingClientRect().top - top;
+  // Months out of view only have an estimated height until they're drawn (content-visibility), so
+  // a long jump lands, lets the months around it draw, and corrects until the heading holds still.
+  if (Math.abs(off()) < innerHeight * 2) return window.scrollTo({ top: scrollY + off(), behavior: 'smooth' });
+  for (let i = 0, still = 0; i < 30 && still < 4 && token === state.route; i++) {
+    if (Math.abs(off()) > 1) { window.scrollTo({ top: scrollY + off(), behavior: 'instant' }); still = 0; } else still++;
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  }
 });
 let scrollRaf;
 window.addEventListener('scroll', () => { cancelAnimationFrame(scrollRaf); scrollRaf = requestAnimationFrame(updateScrubberCurrent); }, { passive: true });
 function updateScrubberCurrent() {
   if ($('#scrubber').hidden) return;
-  let cur = null;
-  for (const h of $$('.month-h')) { if (h.getBoundingClientRect().top <= 120) cur = h.dataset.month; else break; }
-  cur ??= $('.month-h')?.dataset.month;
-  $$('#scrubber .mo').forEach((m) => m.classList.toggle('cur', m.dataset.month === cur));
+  // Month headings are in date order, so find the last one above the fold by halving instead of
+  // measuring every heading on each scroll frame.
+  const hs = view.getElementsByClassName('month-h');
+  let lo = 0, hi = hs.length - 1, at = 0;
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (hs[mid].getBoundingClientRect().top <= 120) { at = mid; lo = mid + 1; } else hi = mid - 1; }
+  const cur = hs[at]?.dataset.month, mark = $('#scrubber .mo.cur');
+  if (mark?.dataset.month === cur) return;
+  mark?.classList.toggle('cur', false);
+  $(`#scrubber .mo[data-month="${cur}"]`)?.classList.add('cur');
 }
 
 // ---------- Selection ----------
@@ -453,11 +472,14 @@ function syncSelection() {
   document.body.classList.toggle('selecting', n > 0);
   $('#selbar').hidden = n === 0;
   $('#selCount').textContent = `${n} selected`;
-  $$('.tile', view).forEach((t) => t.classList.toggle('selected', state.selected.has(+t.dataset.id)));
-  $$('.day-group', view).forEach((g) => {
-    const tiles = $$('.tile', g);
-    g.classList.toggle('allsel', tiles.length > 0 && tiles.every((t) => t.classList.contains('selected')));
-  });
+  // Only touch the tiles that changed, and recheck only their days: a long scroll holds thousands
+  // of tiles, and every tap used to restyle all of them.
+  const changed = new Set();
+  for (const t of view.getElementsByClassName('tile')) {
+    const on = state.selected.has(+t.dataset.id);
+    if (on !== t.classList.contains('selected')) { t.classList.toggle('selected', on); const g = t.closest('.day-group'); if (g) changed.add(g); }
+  }
+  changed.forEach((g) => { const tiles = g.getElementsByClassName('tile'); g.classList.toggle('allsel', tiles.length > 0 && [...tiles].every((t) => t.classList.contains('selected'))); });
   const ids = [...state.selected];
   $('#selFav').textContent = ids.length && ids.every((id) => state.byId.get(id)?.favorite) ? 'Unfavorite' : 'Favorite';
 }
@@ -479,18 +501,29 @@ $('#selRemove').onclick = async () => {
   toast(r.count < ids.length ? `Took ${r.count} out of ${state.album.name}. You can only take out what you added.` : `Took ${r.count} out of ${state.album.name}`);
   route();
 };
-// Download originals: one item directly, several as a zip. A real form post lets the
-// browser stream the zip to disk with its own progress bar, however big it gets.
+// Download originals: one item directly, several as a zip. The zip is a real download
+// (a form post, or a link for the Android app's download manager), so it streams to disk
+// however big it gets; the page follows along by asking the server how much it has sent.
 function downloadItems(ids) {
   if (!ids.length) return;
   if (ids.length === 1) { const a = document.createElement('a'); a.href = `/media/original/${ids[0]}?download=1`; a.click(); return; }
+  const token = newToken();
   // The Android app hands downloads to the phone's download manager, which can only fetch a link.
-  if (phoneApp) { phoneApp.download(`${location.origin}/api/photos/zip?ids=${ids.join(',')}`); toast(`Downloading a zip of ${plural(ids.length, 'item')}`); return; }
-  const f = document.createElement('form');
-  f.method = 'POST'; f.action = '/api/photos/zip'; f.hidden = true;
-  f.innerHTML = `<input type="hidden" name="ids" value="${ids.join(',')}">`;
-  document.body.append(f); f.submit(); f.remove();
-  toast(`Preparing a zip of ${plural(ids.length, 'item')}. It downloads as it's made.`);
+  if (phoneApp) phoneApp.download(`${location.origin}/api/photos/zip?ids=${ids.join(',')}&progress=${token}`);
+  else {
+    const f = document.createElement('form');
+    f.method = 'POST'; f.action = '/api/photos/zip'; f.hidden = true;
+    f.innerHTML = `<input type="hidden" name="ids" value="${ids.join(',')}"><input type="hidden" name="progress" value="${token}">`;
+    document.body.append(f); f.submit(); f.remove();
+  }
+  trackDownload(token, `Zip of ${plural(ids.length, 'item')}`);
+}
+function downloadAlbum(album) {
+  const token = newToken();
+  const url = `/api/albums/${album.id}/zip?progress=${token}`;
+  if (phoneApp) phoneApp.download(location.origin + url);
+  else { const a = document.createElement('a'); a.href = url; a.download = ''; a.click(); }
+  trackDownload(token, album.name);
 }
 $('#selDownload').onclick = () => downloadItems([...state.selected]);
 $('#selDelete').onclick = async () => {
@@ -503,9 +536,10 @@ $('#selDelete').onclick = async () => {
   }
   const onDrive = ids.filter((id) => !canDelete(state.byId.get(id))).length;
   const driveFiles = ids.filter((id) => state.byId.get(id)?.read_only && canDelete(state.byId.get(id))).length;
-  if (onDrive === ids.length) return toast(state.user.is_admin ? 'Those drives are mounted read-only, so their files can\'t be deleted here.' : 'Only an admin can delete files on drives.');
+  const othersUploads = ids.some((id) => { const p = state.byId.get(id); return p && !p.read_only && !canDelete(p); });
+  if (onDrive === ids.length) return toast(othersUploads ? 'Only the person who uploaded these can delete them.' : state.user.is_admin ? 'Those drives are mounted read-only, so their files can\'t be deleted here.' : 'Only an admin can delete files on drives.');
   if (onDrive || driveFiles || state.user.settings?.confirmDelete) {
-    if (!(await confirmModal(`Move ${plural(ids.length - onDrive, 'item')} to the trash?`, `You can restore ${ids.length - onDrive === 1 ? 'it' : 'them'} from Trash for ${state.trashDays || 30} days.${driveFiles ? ` ${driveFiles === 1 ? 'One is a file' : `${driveFiles} are files`} on a drive: it disappears for everyone now, and the file is deleted from the drive when the trash is emptied.` : ''}${onDrive ? ` ${plural(onDrive, 'item')} on drives will be skipped.` : ''}`, 'Move to trash'))) return;
+    if (!(await confirmModal(`Move ${plural(ids.length - onDrive, 'item')} to the trash?`, `You can restore ${ids.length - onDrive === 1 ? 'it' : 'them'} from Trash for ${state.trashDays || 30} days.${driveFiles ? ` ${driveFiles === 1 ? 'One is a file' : `${driveFiles} are files`} on a drive: it disappears for everyone now, and the file is deleted from the drive when the trash is emptied.` : ''}${onDrive ? ` ${plural(onDrive, 'item')} you can't delete ${onDrive === 1 ? 'is' : 'are'} skipped.` : ''}`, 'Move to trash'))) return;
   }
   await trashItems(ids.filter((id) => canDelete(state.byId.get(id))));
 };
@@ -514,8 +548,9 @@ $('#selRestore').onclick = async () => {
   const r = await api('/api/photos/bulk', { method: 'POST', body: { ids, action: 'restore' } });
   toast(`Restored ${plural(r.count, 'item')}`); route(); loadStats();
 };
-// Your own uploads, and for admins, files on drives mounted writable.
-const canDelete = (p) => !!p && (!p.read_only || (state.user.is_admin && p.drive_writable));
+// Your own uploads (not someone else's in a shared album), and for admins, files on drives mounted writable.
+const isMine = (p) => !!p && !p.read_only && (p.owner_id == null || p.owner_id === state.user.id);
+const canDelete = (p) => !!p && (p.read_only ? !!(state.user.is_admin && p.drive_writable) : isMine(p));
 // Move to trash with an Undo button on the toast.
 async function trashItems(ids, after = () => { route(); }) {
   const r = await api('/api/photos/bulk', { method: 'POST', body: { ids, action: 'delete' } });
@@ -668,14 +703,15 @@ async function renderAlbum(id) {
     : ` · Shared by ${esc(album.owner_name || 'someone')} · ${canAdd ? 'you can add photos' : 'view only'}`;
   const head = `<h1 id="albumTitle" ${owner ? 'title="Click to rename" style="cursor:text"' : ''}>${esc(album.name)}</h1>
     <div class="sub">${plural(album.count, 'item')}${album.first_taken ? ' · ' + rangeLabel(album.first_taken, album.last_taken) : ''}${who}</div>
-    <div class="actions">${canAdd ? `<button class="btn" id="albumAdd">${ICON.plus}Upload to album</button>` : ''}${owner ? `<button class="btn ghost" id="albumShare">${ICON.users}Share</button>` : ''}${album.count ? `<a class="btn ghost" id="albumZip" href="/api/albums/${album.id}/zip" download>Download</a>` : ''}${owner ? '<button class="btn ghost" id="albumDel">Delete album</button>' : '<button class="btn ghost" id="albumLeave">Leave album</button>'}</div>`;
+    <div class="actions">${canAdd ? `<button class="btn" id="albumAdd">${ICON.plus}Upload to album</button>` : ''}${owner ? `<button class="btn ghost" id="albumShare">${ICON.users}Share</button>` : ''}${album.count ? `<button class="btn ghost" id="albumZip">Download</button>` : ''}${owner ? '<button class="btn ghost danger-text" id="albumDel">Delete album</button>' : '<button class="btn ghost" id="albumLeave">Leave album</button>'}</div>`;
   await renderMediaView({ album: id }, { head, sub: ' ', emptyTitle: 'This album is empty', emptyText: canAdd ? 'Select items in your timeline and choose "Add to album", or drop files here to upload straight into this album.' : 'Nothing has been added yet.' });
   $('#subline')?.remove();
   if (owner) $('#albumTitle').onclick = async () => {
     const name = await promptModal('Rename album', 'Album name', album.name);
     if (name && name !== album.name) { await api(`/api/albums/${id}`, { method: 'PATCH', body: { name } }); route(); }
   };
-  if (canAdd) $('#albumAdd').onclick = () => $('#fileInput').click();
+  if (canAdd) $('#albumAdd').onclick = () => pickUpload(album.id);
+  if ($('#albumZip')) $('#albumZip').onclick = () => downloadAlbum(album);
   if (owner) $('#albumShare').onclick = () => shareModal(album);
   if ($('#albumMembers')) $('#albumMembers').onclick = () => shareModal(album);
   if (!owner) $('#albumLeave').onclick = async () => {
@@ -907,7 +943,8 @@ async function renderSettings(section) {
     const row = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`;
     view.innerHTML = `<div class="cards">
       <div class="card">
-        <div class="card-head"><h2>Picturd ${esc(srv.version)}</h2><a class="btn ghost" href="https://github.com/zacadieux/Picturd/releases" target="_blank" rel="noopener">What's new</a></div>
+        <div class="card-head"><h2>Picturd ${esc(srv.version)}</h2><a class="btn ghost" href="https://github.com/zacadieux/Picturd/blob/main/CHANGELOG.md" target="_blank" rel="noopener">What's new</a></div>
+        <div id="updateBox" class="update-box"><p class="muted small">Checking for updates…</p></div>
         <div class="stat-row">
           <div class="stat"><b>${srv.users.toLocaleString()}</b><small>Users</small></div>
           <div class="stat"><b>${srv.uploads.toLocaleString()}</b><small>Uploaded items</small></div>
@@ -927,7 +964,102 @@ async function renderSettings(section) {
       </dl><p class="muted small">These come from the container's environment variables. Change them in your Portainer stack, then update the stack.</p></div>
       </div>`;
     inSettings(section);
+    loadUpdateBox(token);
   }
+}
+
+// ---------- Built-in updater (Settings > Server) ----------
+// The server checks a small latest.json every few hours. When a newer version is out, admins see
+// it here with its notes and can install it with one click; the page reloads on the new version.
+let updatePoll = null;
+async function loadUpdateBox(token, force) {
+  clearTimeout(updatePoll);
+  let u;
+  try { u = await api(force ? '/api/update/check' : '/api/update', force ? { method: 'POST' } : {}); }
+  catch (e) { if (token === state.route && $('#updateBox')) $('#updateBox').innerHTML = `<p class="muted small">Couldn't check for updates: ${esc(e.message)}</p>`; return; }
+  if (token !== state.route || !$('#updateBox')) return;
+  if (!force && u.enabled && !u.checked_at) return loadUpdateBox(token, true); // the server hasn't checked yet since it started
+  renderUpdateBox(u, token);
+}
+
+function renderUpdateBox(u, token) {
+  const box = $('#updateBox'); if (!box) return;
+  const job = u.job || { state: 'idle' };
+  const v = u.latest?.version;
+  const busy = job.state === 'pulling' || job.state === 'restarting';
+  const notes = u.latest?.notes ? `<div class="update-notes">${esc(u.latest.notes)}</div>` : '';
+  const how = {
+    'no-docker': `To update with one click, give Picturd access to Docker: add <code>- /var/run/docker.sock:/var/run/docker.sock</code> under <code>volumes:</code> in your Portainer stack and update the stack once. This lets Picturd admins manage Docker on this machine. Until then, update in Portainer: open the stack, then <b>Update the stack</b> with <b>Re-pull image</b> turned on.`,
+  }[u.apply?.reason] || esc(u.apply?.detail || 'Update the stack in Portainer with Re-pull image turned on.');
+  let html = '';
+  if (job.state === 'pulling') {
+    const pct = job.total ? Math.min(100, Math.round((job.current / job.total) * 100)) : 0;
+    html = `<p><b>Downloading Picturd ${esc(v || '')}…</b> ${job.total ? `${fmtSize(job.current)} of ${fmtSize(job.total)}` : ''}</p><div class="disk"><i style="width:${pct}%"></i></div>`;
+  } else if (job.state === 'restarting') {
+    html = `<p><b>Restarting on the new version…</b></p><p class="muted small">This page reloads by itself when Picturd is back, usually within a minute.</p>`;
+  } else if (!u.enabled) {
+    html = `<p class="muted small">Update checks are off (PICTURD_UPDATE_URL).</p>`;
+  } else if (u.available) {
+    html = `<div class="update-head"><span class="tag">New</span><b>Picturd ${esc(v)} is available</b></div>${notes}
+      ${u.apply?.method ? '' : `<p class="muted small">${how}</p>`}
+      <div class="row">${u.apply?.method ? '<button class="btn primary" id="updateNow">Update now</button>' : ''}<button class="btn ghost" id="updateCheck">Check again</button></div>`;
+  } else {
+    html = `<div class="row update-row"><span class="muted small">${u.error ? `Couldn't check for updates: ${esc(u.error)}` : `You're on the newest version. Checked ${timeAgo(u.checked_at)}.`}</span><button class="btn ghost" id="updateCheck">Check for updates</button></div>`;
+  }
+  if (job.state === 'failed') html += `<p class="form-error">The update didn't work: ${esc(job.message)}</p>`;
+  if (job.state === 'current') html += `<p class="muted small">${esc(job.message)}</p>`;
+  const last = u.last;
+  if (!busy && last?.state === 'failed') html += `<p class="form-error">The last update didn't work, so Picturd went back to ${esc(last.from || u.current)}: ${esc(last.error || 'unknown error')}</p>`;
+  else if (!busy && ['done', 'running'].includes(last?.state) && last.from && last.from !== u.current) html += `<p class="muted small">Updated from ${esc(last.from)} ${timeAgo(last.at)}.</p>`;
+  box.innerHTML = html;
+
+  const check = $('#updateCheck');
+  if (check) check.onclick = () => { check.disabled = true; check.textContent = 'Checking…'; loadUpdateBox(token, true); };
+  const now = $('#updateNow');
+  if (now) now.onclick = async () => {
+    if (!(await confirmModal(`Update to Picturd ${v}?`, 'Picturd downloads the new version, then restarts on it. Uploads and scans in progress stop for about a minute. If the new version doesn\'t start, Picturd goes back to this one.', 'Update now'))) return;
+    now.disabled = true;
+    try { renderUpdateBox(await api('/api/update/apply', { method: 'POST' }), token); }
+    catch (e) { toast(e.message); now.disabled = false; return; }
+    followUpdate(u.current, token);
+  };
+  if (busy) followUpdate(u.current, token);
+}
+
+// Polls while an update downloads and restarts the server. Reloads once a new version answers.
+let updateFollowing = false;
+function followUpdate(fromVersion, token) {
+  if (updateFollowing) return;
+  updateFollowing = true;
+  let sawDown = false;
+  const started = Date.now();
+  const tick = async () => {
+    let u = null;
+    try { u = await api('/api/update'); } catch { sawDown = true; }
+    if (u && u.current !== fromVersion) { location.reload(); return; }
+    if (u && token === state.route) renderUpdateBox(u, Symbol('quiet'));
+    const busy = !u || ['pulling', 'restarting'].includes(u.job?.state);
+    if ((u && sawDown) || (!busy && u) || Date.now() - started > 5 * 60e3) {
+      updateFollowing = false;
+      if (u && token === state.route) renderUpdateBox(u, token);
+      else if (!u && $('#updateBox')) $('#updateBox').innerHTML = '<p class="form-error">Picturd hasn\'t come back yet. Check the stack in Portainer.</p>';
+      return;
+    }
+    updatePoll = setTimeout(tick, 2000);
+  };
+  updatePoll = setTimeout(tick, 1500);
+}
+
+// Admins hear about a new version once, wherever they are in the app.
+async function announceUpdate() {
+  if (!state.user?.is_admin) return;
+  try {
+    const u = await api('/api/update');
+    $('#serverLink').classList.toggle('has-update', !!u.available);
+    if (!u.available || localStorage.getItem('picturd.updateSeen') === u.latest.version) return;
+    localStorage.setItem('picturd.updateSeen', u.latest.version);
+    if (!/^#\/settings\/server/.test(location.hash)) toast(`Picturd ${u.latest.version} is available`, { label: 'See', run: () => (location.hash = '#/settings/server') });
+  } catch {}
 }
 
 // ---------- Users (admin) ----------
@@ -1175,10 +1307,10 @@ let modalEscape = null;
 function openModal() { $('#modal').hidden = false; }
 function closeModal() { $('#modal').hidden = true; $('#modalBody').onclick = null; modalEscape = null; }
 $('#modal').addEventListener('mousedown', (e) => { if (e.target.id === 'modal') (modalEscape || closeModal)(); });
-function confirmModal(title, text, okLabel = 'OK') {
+function confirmModal(title, text, okLabel = 'OK', cancelLabel = 'Cancel') {
   return new Promise((resolve) => {
     const body = $('#modalBody');
-    body.innerHTML = `<h2>${esc(title)}</h2><p>${esc(text)}</p><div class="row"><button class="btn ghost" data-v="0">Cancel</button><button class="btn danger" data-v="1">${esc(okLabel)}</button></div>`;
+    body.innerHTML = `<h2>${esc(title)}</h2><p>${esc(text)}</p><div class="row"><button class="btn ghost" data-v="0">${esc(cancelLabel)}</button><button class="btn danger" data-v="1">${esc(okLabel)}</button></div>`;
     openModal(); $('[data-v="1"]', body).focus();
     body.onclick = (e) => { const b = e.target.closest('[data-v]'); if (b) { closeModal(); resolve(b.dataset.v === '1'); } };
     modalEscape = () => { closeModal(); resolve(false); };
@@ -1199,7 +1331,7 @@ function promptModal(title, placeholder, value = '', type = 'text') {
 function showShortcuts() {
   $('#modalBody').innerHTML = `<h2>Keyboard shortcuts</h2><div class="keys">
     <kbd>/</kbd><span>Search</span><kbd>u</kbd><span>Upload</span><kbd>Shift</kbd><span>+ click to select a range</span><kbd>Esc</kbd><span>Close viewer or clear selection</span>
-    <kbd>← →</kbd><span>Previous / next in viewer</span><kbd>Space</kbd><span>Play / pause video</span><kbd>i</kbd><span>Info panel</span><kbd>z</kbd><span>Zoom (or double-click, scroll, pinch)</span><kbd>s</kbd><span>Slideshow</span><kbd>Ctrl A</kbd><span>Select everything loaded</span><kbd>f</kbd><span>Favorite</span><kbd>Del</kbd><span>Move to trash</span><kbd>?</kbd><span>This list</span></div>
+    <kbd>← →</kbd><span>Previous / next in viewer</span><kbd>Space</kbd><span>Play / pause video</span><kbd>i</kbd><span>Info panel</span><kbd>z</kbd><span>Zoom (or double-click, scroll, pinch)</span><kbd>s</kbd><span>Slideshow</span><kbd>Ctrl A</kbd><span>Select everything loaded</span><kbd>e</kbd><span>Edit photo</span><kbd>f</kbd><span>Favorite</span><kbd>Del</kbd><span>Move to trash</span><kbd>?</kbd><span>This list</span></div>
     <div class="row"><button class="btn primary" data-close>Done</button></div>`;
   openModal();
   $('[data-close]', $('#modalBody')).onclick = closeModal;
@@ -1228,7 +1360,8 @@ function closeViewer(fromRoute) {
 }
 // Back button (or swipe back on a phone) closes the viewer. Stop the slideshow too, or it keeps running hidden.
 window.addEventListener('popstate', () => {
-  if (viewer.hidden) return;
+  if (editorPop()) return;
+  if (viewer.hidden || history.state?.viewer) return; // back from the editor to the viewer
   const dirty = vDirty; closeViewer(true);
   if (dirty) { vDirty = false; route(); }
 });
@@ -1237,6 +1370,7 @@ function showItem() {
   const p = state.photos[vIndex]; if (!p) return;
   resetZoom();
   $('#vZoom').hidden = p.media_type === 'video';
+  $('#vEdit').hidden = !editable(p);
   const isVideo = p.media_type === 'video';
   viewer.classList.toggle('video', isVideo);
   $('#vUnsupported').hidden = true;
@@ -1253,7 +1387,7 @@ function showItem() {
     hi.onload = () => { if (state.photos[vIndex]?.id === p.id) vImg.src = hi.src; };
   }
   $('#vTitle').textContent = p.original_name;
-  $('#vSub').textContent = fmtViewer.format(parseLocal(p.taken_at)) + (isVideo ? ` · ${fmtDur(p.duration)}` : '');
+  $('#vSub').textContent = (matchMedia('(max-width: 760px)').matches ? fmtViewerShort : fmtViewer).format(parseLocal(p.taken_at)) + (isVideo ? ` · ${fmtDur(p.duration)}` : '');
   $('#vCount').textContent = `${vIndex + 1} / ${state.next ? `${state.photos.length}+` : state.photos.length}`;
   $('#vFav').classList.toggle('on', p.favorite);
   $('#vDelete').hidden = !canDelete(p);
@@ -1294,7 +1428,7 @@ async function renderInfo(p) {
   const isVideo = full.media_type === 'video';
   panel.innerHTML = `<h3>Details</h3>
     <div class="item">${ICON.cal}<div><div class="k">${esc(fmtLong.format(d))}</div>
-      <div class="v">${esc(fmtTime.format(d))} · ${src}${full.read_only ? '' : ' · <button class="edit-date" id="editDate">Edit</button>'}</div></div></div>
+      <div class="v">${esc(fmtTime.format(d))} · ${src}${isMine(full) ? ' · <button class="edit-date" id="editDate">Edit</button>' : ''}</div></div></div>
     ${full.read_only ? `<div class="item">${ICON.drive}<div><div class="k">${esc(full.source_name || 'Drive')}</div><div class="v">${esc(full.rel_path || '')}${canDelete(full) ? '' : ' · read-only'}</div></div></div>` : ''}
     <div class="item">${isVideo ? ICON.film : ICON.img}<div><div class="k">${esc(full.original_name)}</div>
       <div class="v">${full.width}×${full.height}${isVideo ? ` · ${fmtDur(full.duration)}${full.video_codec ? ' · ' + esc(full.video_codec.toUpperCase()) : ''}` : ` · ${((full.width * full.height) / 1e6).toFixed(1)} MP`} · ${fmtSize(full.size)}</div></div></div>
@@ -1453,15 +1587,16 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (!$('#modal').hidden) { (modalEscape || closeModal)(); return; }
     if (!$('#datePop').hidden) { $('#datePop').hidden = true; return; }
+    if (!editor.hidden) return closeEditor();
     if (!viewer.hidden) { if (slideshow) return stopSlideshow(); if (zoom.s > 1) return resetZoom(); return closeViewer(); }
     if (state.selected.size) return clearSelection();
     return;
   }
-  if (!$('#modal').hidden || e.target.matches('input, textarea, select')) return;
+  if (!editor.hidden || !$('#modal').hidden || e.target.matches('input, textarea, select')) return;
   if (viewer.hidden) {
     if (e.key === '/') { e.preventDefault(); $('#searchInput').focus(); }
     else if ((e.ctrlKey || e.metaKey) && e.key === 'a' && state.photos.length && $('#groups')) { e.preventDefault(); state.photos.forEach((p) => state.selected.add(p.id)); syncSelection(); toast(`Selected ${plural(state.photos.length, 'item')}${state.next ? ' (scroll down to load more)' : ''}`); }
-    else if (e.key === 'u') $('#fileInput').click();
+    else if (e.key === 'u') pickUpload();
     else if (e.key === '?') showShortcuts();
     return;
   }
@@ -1475,6 +1610,7 @@ document.addEventListener('keydown', (e) => {
   else if ((e.key === '+' || e.key === '=') && vImg.hidden === false) zoomTo(Math.min(zoom.s * 1.5, 6));
   else if (e.key === '-' && vImg.hidden === false) zoomTo(zoom.s / 1.5);
   else if (e.key === 'f') $('#vFav').click();
+  else if (e.key === 'e' && editable(state.photos[vIndex])) openEditor();
   else if (e.key === 'Delete') $('#vDelete').click();
   else if (e.key === '?') showShortcuts();
 });
@@ -1484,6 +1620,8 @@ function go(q, from, to) {
   const qs = new URLSearchParams(); if (q) qs.set('q', q); if (from) qs.set('from', from); if (to) qs.set('to', to);
   location.hash = qs.toString() ? `#/search?${qs}` : '#/';
 }
+// Phones: the long example placeholder gets cut mid-word, so keep it short there.
+if (matchMedia('(max-width: 760px)').matches) $('#searchInput').placeholder = 'Search dates, names, videos';
 $('#searchForm').onsubmit = (e) => { e.preventDefault(); $('#searchInput').blur(); go($('#searchInput').value.trim(), $('#fromDate').value, $('#toDate').value); };
 $('#searchInput').addEventListener('search', () => { if (!$('#searchInput').value && parseHash().query.q) go('', $('#fromDate').value, $('#toDate').value); });
 $('#dateFilterBtn').onclick = () => { $('#datePop').hidden = !$('#datePop').hidden; };
@@ -1494,6 +1632,17 @@ $('#scrim').onclick = () => document.body.classList.remove('nav-open');
 
 // ---------- Upload ----------
 $('#fileInput').onchange = (e) => { uploadFiles([...e.target.files]); e.target.value = ''; };
+// In the Android app, Upload opens the app's own upload page with the phone's photo picker:
+// the WebView's file picker didn't hand files back on some phones.
+const nativeUpload = () => !!phoneApp && typeof phoneApp.upload === 'function';
+function pickUpload(albumId) {
+  if (nativeUpload()) return phoneApp.upload(String(albumId || (/^#\/album\//.test(location.hash) && state.album?.role !== 'viewer' ? state.album?.id || '' : '')));
+  $('#fileInput').click();
+}
+window.pickUpload = pickUpload;
+$('.upload-btn').addEventListener('click', (e) => { if (nativeUpload()) { e.preventDefault(); pickUpload(); } });
+// The app calls this when an upload from its upload page finishes.
+window.picturdRefresh = () => { if (state.user) route(); };
 let dragDepth = 0;
 const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
 window.addEventListener('dragenter', (e) => { if (!hasFiles(e) || !state.user) return; e.preventDefault(); dragDepth++; $('#dropzone').hidden = false; });
@@ -1506,74 +1655,225 @@ window.addEventListener('drop', (e) => {
 });
 
 const ACCEPT = /\.(jpe?g|png|webp|gif|tiff?|avif|mp4|m4v|mov|webm|mkv|avi|3gp|mpe?g)$/i;
-// Where an upload goes: the private library, or a drive that takes uploads. Only asked when there is a choice.
-function chooseUploadTarget(count) {
+// Phones always get asked where an upload goes; computers only when there's a drive to pick.
+const onPhone = () => !!phoneApp || matchMedia('(pointer: coarse)').matches;
+
+// Where an upload goes: the private library or a drive that takes uploads, and
+// optionally an album too. Resolves with { driveId, albumId } or null when cancelled.
+async function chooseUploadTarget(count) {
   const targets = (state.myDrives || []).filter((d) => d.uploads);
-  if (!targets.length) return Promise.resolve('');
+  const inAlbum = state.album && state.album.role !== 'viewer' && /^#\/album\//.test(location.hash) ? state.album : null;
+  if (!targets.length && !onPhone()) return { driveId: '', albumId: inAlbum?.id || '' };
+  const albums = await api('/api/albums').then((r) => r.albums.filter((a) => a.role !== 'viewer')).catch(() => []);
   const here = parseHash().path.match(/^\/drive\/(\d+)/)?.[1];
   const last = localStorage.getItem('picturd.uploadTo') || '';
   const pick = targets.some((d) => String(d.id) === here) ? here : targets.some((d) => String(d.id) === last) ? last : '';
+  const hidden = state.user.is_admin && (state.myDrives || []).some((d) => !d.uploads);
   return new Promise((resolve) => {
     const body = $('#modalBody');
     const opt = (v, title, sub, icon) => `<label class="target"><input type="radio" name="to" value="${v}" ${v === pick ? 'checked' : ''}>${icon}<span><b>${esc(title)}</b><small>${sub}</small></span></label>`;
     body.innerHTML = `<h2>Upload ${plural(count, 'file')} to…</h2><form><div class="targets">
       ${opt('', 'My library', 'Private to you. You can delete them later.', ICON.img)}
       ${targets.map((d) => opt(String(d.id), d.name, `Saved on the drive in <code>Picturd uploads/${esc(state.user.username)}</code>. Everyone who can see the drive sees them.`, ICON.drive)).join('')}
-      </div><div class="row"><button class="btn ghost" type="button" data-cancel>Cancel</button><button class="btn primary">Upload</button></div></form>`;
+      </div>${hidden ? '<p class="hint" style="margin:-6px 0 14px">Drives that don\'t take uploads aren\'t listed. Switch on "Allow uploads" in <a href="#/settings/drives">Settings &gt; Drives</a>.</p>' : ''}
+      <label class="field">Also add to an album
+        <select name="album"><option value="">No album</option>
+          ${albums.map((a) => `<option value="${a.id}" ${a.id === inAlbum?.id ? 'selected' : ''}>${esc(a.name)}${a.role === 'contributor' ? ` (shared by ${esc(a.owner_name || 'someone')})` : ''}</option>`).join('')}
+          <option value="new">New album…</option></select></label>
+      <label class="field" data-newalbum hidden>New album name<input name="newAlbum" maxlength="200" placeholder="Album name"></label>
+      <div class="row"><button class="btn ghost" type="button" data-cancel>Cancel</button><button class="btn primary">Upload</button></div></form>`;
+    const form = $('form', body);
+    form.album.onchange = () => { const n = form.album.value === 'new'; $('[data-newalbum]', body).hidden = !n; if (n) form.newAlbum.focus(); };
     openModal(); $('.btn.primary', body).focus();
-    $('form', body).onsubmit = (e) => { e.preventDefault(); const v = $('input[name=to]:checked', body)?.value || ''; localStorage.setItem('picturd.uploadTo', v); closeModal(); resolve(v); };
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const driveId = $('input[name=to]:checked', body)?.value || '';
+      let albumId = form.album.value;
+      if (albumId === 'new') {
+        const name = form.newAlbum.value.trim();
+        if (!name) return form.newAlbum.focus();
+        try { albumId = (await api('/api/albums', { method: 'POST', body: { name } })).id; } catch (err) { return toast(err.message); }
+      }
+      localStorage.setItem('picturd.uploadTo', driveId); closeModal(); resolve({ driveId, albumId });
+    };
     $('[data-cancel]', body).onclick = () => { closeModal(); resolve(null); };
     modalEscape = () => { closeModal(); resolve(null); };
   });
 }
+
+// ---------- Transfers (upload and download progress) ----------
+const CLOSE_SVG = '<svg viewBox="0 0 24 24" style="width:16px;height:16px"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+const newToken = () => [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, '0')).join('');
+// A card in the stack at the bottom right. Every upload and download gets its own.
+function transferCard() {
+  const box = $('#uploads'); box.hidden = false;
+  const card = document.createElement('div'); card.className = 'transfer';
+  box.append(card);
+  card.remove_ = () => { card.remove(); if (!box.children.length) box.hidden = true; };
+  return card;
+}
+// Speed over the last few seconds, for "2.1 MB/s · about 30 s left".
+function rateMeter() {
+  const samples = [];
+  return (bytes) => {
+    const now = performance.now();
+    samples.push([now, bytes]);
+    while (samples.length > 2 && now - samples[0][0] > 6000) samples.shift();
+    const [t0, b0] = samples[0];
+    return now - t0 > 800 ? ((bytes - b0) / (now - t0)) * 1000 : 0;
+  };
+}
+function fmtEta(sec) {
+  if (!isFinite(sec) || sec <= 0) return '';
+  if (sec < 60) return `about ${Math.max(1, Math.round(sec / 5) * 5)} s left`;
+  if (sec < 3600) return `about ${Math.round(sec / 60)} min left`;
+  return `about ${(sec / 3600).toFixed(1)} h left`;
+}
+const fmtRate = (bps) => (bps > 0 ? `${fmtSize(bps)}/s` : '');
+
+// Follows a zip download by asking the server how far it has got.
+function trackDownload(token, label) {
+  const card = transferCard();
+  const rate = rateMeter();
+  let waited = 0, timer;
+  const close = () => { clearTimeout(timer); card.remove_(); };
+  const render = (title, pct, line, cls = '') => {
+    card.className = `transfer ${cls}`;
+    card.innerHTML = `<div class="h"><span>${title}</span><button class="icon-btn" aria-label="Hide">${CLOSE_SVG}</button></div>
+      <div class="cur">${esc(label)}</div>
+      <div class="bar ${pct == null ? 'busy' : ''}"><i style="width:${pct ?? 100}%"></i></div><div class="d">${line}</div>`;
+    $('.icon-btn', card).onclick = close;
+  };
+  render('Preparing download…', null, phoneApp ? 'Your phone saves it in Downloads.' : 'Your browser saves it as it arrives.');
+  const poll = async () => {
+    let p;
+    try { p = await api(`/api/downloads/${token}`); } catch { p = { state: 'waiting' }; }
+    if (p.state === 'waiting') {
+      waited++;
+      // The server never saw it: the download manager may be waiting for a network, or it was blocked.
+      if (waited > 90) return render('Download handed over', 100, phoneApp ? 'See the notification for its progress.' : 'See your browser\'s downloads for its progress.');
+    } else if (p.state === 'sending') {
+      const bps = rate(p.sent), pct = p.total ? Math.min(100, (p.sent / p.total) * 100) : 0;
+      render(`Downloading ${Math.floor(pct)}%`, pct, [`${fmtSize(p.sent)} of ${fmtSize(p.total)}`, fmtRate(bps), fmtEta((p.total - p.sent) / bps)].filter(Boolean).join(' · '));
+    } else if (p.state === 'done') {
+      render('Download complete', 100, `${plural(p.count, 'item')} · ${fmtSize(p.total)}${p.skipped ? ` · ${p.skipped} couldn't be read (see "Not included.txt")` : ''}${phoneApp ? ' · in Downloads' : ''}`, 'ok');
+      timer = setTimeout(close, 8000); return;
+    } else {
+      render('Download stopped', 100, esc(p.error || 'Something went wrong'), 'err'); return;
+    }
+    timer = setTimeout(poll, 1000);
+  };
+  timer = setTimeout(poll, 600);
+}
+
+const STATUS_TEXT = { added: 'Added', restored: 'Restored from trash', duplicate: 'Already there', saved: 'Saved on drive', unsupported: 'Not supported', error: 'Failed', cancelled: 'Cancelled' };
+// Some phone pickers hand over files without an extension (just "1000012345"): name them from their type.
+const EXT_FOR = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/tiff': 'tif', 'image/avif': 'avif',
+  'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm', 'video/x-matroska': 'mkv', 'video/3gpp': '3gp', 'video/mpeg': 'mpg', 'video/x-msvideo': 'avi' };
+const withExt = (f) => (/\.[a-z0-9]{2,5}$/i.test(f.name) || !EXT_FOR[f.type] ? f
+  : new File([f], `${f.name || 'upload'}.${EXT_FOR[f.type]}`, { type: f.type, lastModified: f.lastModified }));
 async function uploadFiles(files) {
+  files = files.map(withExt);
   const ok = files.filter((f) => ACCEPT.test(f.name));
   const skipped = files.length - ok.length;
   if (!ok.length) return toast(skipped ? 'Those files aren\'t supported. Picturd takes JPEG, PNG, WebP, GIF, TIFF, AVIF, MP4, MOV, WebM and MKV.' : 'No files');
-  const driveId = await chooseUploadTarget(ok.length);
-  if (driveId == null) return;
-  const albumId = state.album && state.album.role !== 'viewer' ? state.album.id : undefined;
-  const box = $('#uploads'); box.hidden = false;
+  const target = await chooseUploadTarget(ok.length);
+  if (!target) return;
+  const { driveId, albumId } = target;
+  const where = [driveId ? (state.myDrives || []).find((d) => String(d.id) === String(driveId))?.name || 'a drive' : 'My library'];
+  if (albumId) where.push(`album "${(await api(`/api/albums/${albumId}`).catch(() => null))?.name || 'chosen'}"`);
+
+  const card = transferCard();
   const total = ok.reduce((s, f) => s + f.size, 0) || 1;
-  let sent = 0, current = '';
+  const items = ok.map((f) => ({ f, sent: 0, status: 'waiting' }));
   const counts = { added: 0, duplicate: 0, error: 0, unsupported: skipped };
   const errors = [];
-  const label = `Uploading ${plural(ok.length, 'file')}…`;
-  const render = (title) => {
-    box.innerHTML = `<div class="h"><span>${title}</span><button class="icon-btn" style="width:28px;height:28px" aria-label="Hide" onclick="this.closest('.uploads').hidden=true"><svg viewBox="0 0 24 24" style="width:16px;height:16px"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
-      <div class="bar"><i style="width:${Math.round((sent / total) * 100)}%"></i></div>
-      <div class="d">${counts.added} added${counts.restored ? ` · ${counts.restored} restored from trash` : ''}${counts.duplicate ? ` · ${counts.duplicate} already in library` : ''}${counts.onDrive ? ` · ${counts.onDrive} also on a drive (<a href="#/duplicates">see Duplicates</a>)` : ''}${counts.error ? ` · ${counts.error} failed` : ''}${counts.unsupported ? ` · ${counts.unsupported} skipped` : ''}</div>
-      ${current ? `<div class="cur">${esc(current)}</div>` : ''}${errors.length ? `<div class="cur" style="color:var(--danger)">${esc(errors.slice(-1)[0])}</div>` : ''}`;
+  let sent = 0, finished = false, cancelled = false, xhr = null, showList = ok.length <= 3, title = `Uploading ${plural(ok.length, 'file')}`;
+  const rate = rateMeter();
+  card.innerHTML = `<div class="h"><span data-t></span><button class="icon-btn" data-x aria-label="Cancel upload" title="Cancel">${CLOSE_SVG}</button></div>
+    <div class="cur">To ${esc(where.join(', '))}</div>
+    <div class="bar"><i></i></div><div class="d" data-line></div><div class="d" data-counts></div>
+    <button class="linkish" data-toggle></button>
+    <ul class="files" ${showList ? '' : 'hidden'}>${items.map(() => '<li><span class="n"></span><span class="s"></span><span class="fb"><i></i></span></li>').join('')}</ul>`;
+  const rows = $$('.files li', card);
+  items.forEach((it, i) => { it.row = rows[i]; $('.n', it.row).textContent = it.f.name; });
+  const toggle = $('[data-toggle]', card);
+  toggle.onclick = () => { showList = !showList; $('.files', card).hidden = !showList; paint(); };
+  $('[data-x]', card).onclick = async () => {
+    if (finished) return card.remove_();
+    if (!(await confirmModal('Cancel the upload?', 'Files that already finished stay. The rest are not uploaded.', 'Cancel upload', 'Keep uploading'))) return;
+    cancelled = true; xhr?.abort();
   };
-  render(label);
+  let queued = false;
+  const paint = () => {
+    queued = false;
+    const pct = Math.min(100, (sent / total) * 100);
+    const bps = finished ? 0 : rate(sent);
+    const doneFiles = items.filter((it) => !['waiting', 'uploading', 'sent', 'processing'].includes(it.status)).length;
+    $('[data-t]', card).textContent = finished ? title : `${title} · ${Math.floor(pct)}%`;
+    $('.bar i', card).style.width = `${pct}%`;
+    $('[data-line]', card).textContent = finished ? `${fmtSize(total)} sent` : [`${doneFiles} of ${ok.length} files`, `${fmtSize(sent)} of ${fmtSize(total)}`, fmtRate(bps), fmtEta((total - sent) / bps)].filter(Boolean).join(' · ');
+    $('[data-counts]', card).innerHTML = `${counts.added} added${counts.restored ? ` · ${counts.restored} restored from trash` : ''}${counts.duplicate ? ` · ${counts.duplicate} already there` : ''}${counts.saved ? ` · ${counts.saved} saved on drive` : ''}${counts.onDrive ? ` · ${counts.onDrive} also on a drive (<a href="#/duplicates">see Duplicates</a>)` : ''}${counts.error ? ` · ${counts.error} failed` : ''}${counts.unsupported ? ` · ${counts.unsupported} skipped` : ''}${counts.cancelled ? ` · ${counts.cancelled} cancelled` : ''}`
+      + (errors.length ? `<div class="err-line">${esc(errors.slice(-1)[0])}</div>` : '');
+    toggle.textContent = showList ? 'Hide files' : `Show ${plural(ok.length, 'file')}`;
+    if (!showList) return;
+    for (const it of items) {
+      const p = it.f.size ? Math.min(100, (it.sent / it.f.size) * 100) : 100;
+      const txt = it.status === 'uploading' ? `${Math.floor(p)}%` : it.status === 'processing' ? 'Processing…' : it.status === 'sent' ? 'Sent' : it.status === 'waiting' ? 'Waiting' : STATUS_TEXT[it.status] || it.status;
+      if (it.txt !== txt) { it.txt = txt; $('.s', it.row).textContent = txt; it.row.className = it.status; if (it.error) it.row.title = it.error; }
+      $('.fb i', it.row).style.width = `${it.status === 'waiting' ? 0 : it.status === 'uploading' ? p : 100}%`;
+    }
+    const active = items.find((it) => it.status === 'uploading') || items.find((it) => it.status === 'processing');
+    if (active && !finished) { const ul = $('.files', card); if (active.row.offsetTop < ul.scrollTop || active.row.offsetTop > ul.scrollTop + ul.clientHeight - 30) ul.scrollTop = active.row.offsetTop - 40; }
+  };
+  const repaint = () => { if (!queued) { queued = true; requestAnimationFrame(paint); } };
+  paint();
+
   // Batches of up to 8 files / 64 MB; big videos go alone.
   const batches = []; let cur = [], curSize = 0;
-  for (const f of ok) { if (cur.length && (cur.length >= 8 || curSize + f.size > 64e6)) { batches.push(cur); cur = []; curSize = 0; } cur.push(f); curSize += f.size; }
+  for (const it of items) { if (cur.length && (cur.length >= 8 || curSize + it.f.size > 64e6)) { batches.push(cur); cur = []; curSize = 0; } cur.push(it); curSize += it.f.size; }
   if (cur.length) batches.push(cur);
   for (const batch of batches) {
+    if (cancelled) break;
     const fd = new FormData();
     if (albumId) fd.append('albumId', albumId);
     if (driveId) fd.append('driveId', driveId);
-    batch.forEach((f) => fd.append('lastModified', f.lastModified));
-    batch.forEach((f) => fd.append('files', f, f.name));
-    const batchSize = batch.reduce((s, f) => s + f.size, 0), base = sent;
-    current = batch.length === 1 ? batch[0].name : `${batch[0].name} and ${batch.length - 1} more`;
+    batch.forEach((it) => fd.append('lastModified', it.f.lastModified));
+    batch.forEach((it) => fd.append('files', it.f, it.f.name));
+    const batchSize = batch.reduce((s, it) => s + it.f.size, 0), base = sent;
+    batch.forEach((it) => (it.status = 'uploading'));
     try {
       const res = await xhrUpload(fd, (loaded) => {
         sent = base + Math.min(loaded, batchSize);
-        render(loaded >= batchSize ? 'Processing…' : label);
+        // The form sends files in order, so the bytes so far say how far each file is.
+        let left = loaded;
+        for (const it of batch) { it.sent = Math.max(0, Math.min(it.f.size, left)); left -= it.f.size; if (it.sent >= it.f.size) it.status = loaded >= batchSize ? 'processing' : 'sent'; }
+        repaint();
+      }, (x) => (xhr = x));
+      res.results.forEach((r, i) => {
+        const it = batch[i]; if (it) { it.status = r.status; it.error = r.error; }
+        counts[r.status] = (counts[r.status] || 0) + 1; if (r.on_drive) counts.onDrive = (counts.onDrive || 0) + 1; if (r.status === 'error') errors.push(`${r.name}: ${r.error}`);
       });
-      res.results.forEach((r) => { counts[r.status] = (counts[r.status] || 0) + 1; if (r.on_drive) counts.onDrive = (counts.onDrive || 0) + 1; if (r.status === 'error') errors.push(`${r.name}: ${r.error}`); });
-    } catch (e) { counts.error += batch.length; errors.push(e.message); }
+    } catch (e) {
+      const why = cancelled ? 'cancelled' : 'error';
+      batch.forEach((it) => { it.status = why; it.error = e.message; });
+      counts[why] = (counts[why] || 0) + batch.length;
+      if (!cancelled) errors.push(e.message);
+    }
     sent = base + batchSize;
+    repaint();
   }
-  current = '';
-  render(counts.error ? 'Upload finished with errors' : 'Upload complete');
-  if (!counts.error) setTimeout(() => (box.hidden = true), 5000);
+  items.filter((it) => it.status === 'waiting').forEach((it) => { it.status = 'cancelled'; counts.cancelled = (counts.cancelled || 0) + 1; });
+  finished = true;
+  title = cancelled ? 'Upload cancelled' : counts.error ? 'Upload finished with errors' : 'Upload complete';
+  card.classList.add(counts.error ? 'err' : 'ok');
+  $('[data-x]', card).setAttribute('aria-label', 'Hide'); $('[data-x]', card).title = 'Hide';
+  paint();
+  if (!counts.error && !cancelled) setTimeout(() => card.isConnected && card.remove_(), 6000);
   if (driveId) loadDriveNav(); else loadStats();
   if (!state.selected.size && viewer.hidden && !/^#\/settings/.test(location.hash)) route();
 }
-function xhrUpload(fd, onProgress) {
+function xhrUpload(fd, onProgress, onStart) {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
     x.open('POST', '/api/photos');
@@ -1585,6 +1885,8 @@ function xhrUpload(fd, onProgress) {
       reject(new Error(msg || 'Upload failed'));
     };
     x.onerror = () => reject(new Error('Network error'));
+    x.onabort = () => reject(new Error('Cancelled'));
+    onStart?.(x);
     x.send(fd);
   });
 }
@@ -1605,3 +1907,382 @@ function emptyArt() {
 }
 
 boot();
+
+// ---------- Photo editor ----------
+// Crop, rotate, straighten, flip, light and color, filters. The preview is drawn here from the
+// 2048px preview image; on Save the server renders the same edits from the full-size original
+// (the pixel math is shared: editmath.mjs) and saves a new copy. The original never changes,
+// unless you choose Replace, which moves it to the trash.
+const editor = $('#editor'), edCanvas = $('#edCanvas'), edFrame = $('#edFrame'), edBox = $('#edBox');
+const ED_MAX = 1400; // preview working size
+const ED_ICON = {
+  rotl: '<svg viewBox="0 0 24 24"><path d="M4 9a8 8 0 1 1 1.5 8M4 4v5h5"/></svg>',
+  rotr: '<svg viewBox="0 0 24 24"><path d="M20 9a8 8 0 1 0-1.5 8M20 4v5h-5"/></svg>',
+  fliph: '<svg viewBox="0 0 24 24"><path d="M12 3v18M9 7L4 17h5zM15 7l5 10h-5z"/></svg>',
+  flipv: '<svg viewBox="0 0 24 24"><path d="M3 12h18M7 9L17 4v5zM7 15l10 5v-5z"/></svg>',
+  auto: '<svg viewBox="0 0 24 24"><path d="M5 19L15 9M13 5l1-2 1 2 2 1-2 1-1 2-1-2-2-1zM18 12l.7-1.3L20 10l-1.3-.7L18 8l-.7 1.3L16 10l1.3.7zM7 4l.5-1 .5 1 1 .5-1 .5L7 6l-.5-1-1-.5z"/></svg>',
+};
+const ed = { photo: null, base: null, geo: null, colored: null, edits: null, tab: 'crop', aspect: 'free', adj: 'brightness', dirty: false, raf: 0, compare: false, saving: false, hist: [], hi: 0 };
+const blankEdits = () => normalizeEdits({});
+const edCrop = () => ed.edits.crop || { x: 0, y: 0, w: 1, h: 1 };
+const editable = (p) => !!p && p.media_type === 'image' && !state.trashMode;
+const edPhone = () => matchMedia('(max-width: 600px)').matches;
+
+async function openEditor() {
+  const p = state.photos[vIndex];
+  if (!editable(p)) return;
+  stopSlideshow(); resetZoom();
+  Object.assign(ed, { photo: p, edits: blankEdits(), tab: 'crop', aspect: 'free', dirty: false, base: null, geo: null, colored: null, compare: false, saving: false });
+  ed.hist = [JSON.stringify(ed.edits)]; ed.hi = 0;
+  editor.hidden = false;
+  history.pushState({ viewer: p.id, editor: true }, '');
+  edBusy('Loading…');
+  $('#edSave').textContent = canDelete(p) ? 'Save…' : 'Save copy';
+  edSyncButtons(); edTabs();
+  const img = new Image();
+  img.src = `/media/preview/${p.id}?v=${p.v || ''}`;
+  try { await img.decode(); } catch { edBusy(null); toast("Couldn't load this photo for editing"); return closeEditor(); }
+  if (editor.hidden || ed.photo !== p) return;
+  const k = Math.min(1, ED_MAX / Math.max(img.naturalWidth, img.naturalHeight));
+  ed.base = document.createElement('canvas');
+  ed.base.width = Math.round(img.naturalWidth * k); ed.base.height = Math.round(img.naturalHeight * k);
+  ed.base.getContext('2d').drawImage(img, 0, 0, ed.base.width, ed.base.height);
+  edBusy(null);
+  edGeometry();
+}
+function edBusy(text) { $('#edBusy').hidden = !text; if (text) $('#edBusyText').textContent = text; }
+async function closeEditor(fromPop) {
+  if (editor.hidden) return;
+  if (ed.saving) { if (fromPop) history.pushState({ viewer: ed.photo.id, editor: true }, ''); return; }
+  if (ed.dirty && !(await confirmModal('Discard your edits?', 'The photo stays as it was.', 'Discard', 'Keep editing'))) {
+    if (fromPop) history.pushState({ viewer: ed.photo.id, editor: true }, '');
+    return;
+  }
+  editor.hidden = true; ed.base = ed.geo = ed.colored = ed.geoData = null;
+  if (!fromPop && history.state?.editor) history.back();
+}
+// Back button / swipe back: close the editor, not the viewer under it. Returns true if it did.
+function editorPop() { if (editor.hidden) return false; closeEditor(true); return true; }
+
+// Rotated, flipped and straightened, uncropped, uncolored. Straightening enlarges the picture
+// just enough that no empty corners show, which is the frame the server keeps.
+function edGeometry() {
+  if (!ed.base) return;
+  const { rotate, flipH, flipV, straighten } = ed.edits;
+  const [w, h] = rotatedSize(ed.base.width, ed.base.height, rotate);
+  const c = ed.geo || document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.translate(w / 2, h / 2);
+  if (straighten) { const k = straightenScale(w, h, straighten); ctx.rotate((straighten * Math.PI) / 180); ctx.scale(k, k); }
+  ctx.scale(flipH ? -1 : 1, flipV ? -1 : 1); ctx.rotate((rotate * Math.PI) / 180);
+  ctx.drawImage(ed.base, -ed.base.width / 2, -ed.base.height / 2);
+  ed.geo = c;
+  ed.geoData = ctx.getImageData(0, 0, w, h);
+  edColor();
+}
+// Light, color, sharpening and vignette on top of the geometry, then draw.
+function edColor() {
+  if (!ed.geo) return;
+  const W = ed.geo.width, H = ed.geo.height, E = ed.edits;
+  const c = ed.colored || document.createElement('canvas');
+  c.width = W; c.height = H;
+  const data = new ImageData(new Uint8ClampedArray(ed.geoData.data), W, H);
+  applyColor(data, E);
+  applySharpen(data.data, W, H, E.sharpness, sharpenRadius(Math.max(W, H)));
+  applyVignette(data.data, W, H, E.vignette, edCrop());
+  c.getContext('2d').putImageData(data, 0, 0);
+  ed.colored = c;
+  edDraw();
+  if (ed.tab === 'filters') edFilterThumbs();
+}
+const edSchedule = (fn) => { cancelAnimationFrame(ed.raf); ed.raf = requestAnimationFrame(fn); };
+
+// Fit the picture into the stage. In the crop tab it shows whole with the crop box on top;
+// otherwise just the cropped part.
+function edDraw() {
+  if (!ed.colored) return;
+  const src = ed.compare ? ed.base : ed.colored;
+  const cropping = ed.tab === 'crop' && !ed.compare;
+  const cr = ed.compare ? { x: 0, y: 0, w: 1, h: 1 } : edCrop();
+  const sw = cropping ? src.width : Math.max(1, Math.round(cr.w * src.width)), sh = cropping ? src.height : Math.max(1, Math.round(cr.h * src.height));
+  const sx = cropping ? 0 : Math.round(cr.x * src.width), sy = cropping ? 0 : Math.round(cr.y * src.height);
+  const stage = $('#edStage').getBoundingClientRect();
+  const pad = edPhone() ? 40 : 48;
+  const k = Math.min((stage.width - pad) / sw, (stage.height - pad) / sh, 2);
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  edCanvas.style.width = `${Math.round(sw * k)}px`; edCanvas.style.height = `${Math.round(sh * k)}px`;
+  edCanvas.width = Math.round(sw * k * dpr); edCanvas.height = Math.round(sh * k * dpr);
+  const ctx = edCanvas.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, sx, sy, sw, sh, 0, 0, edCanvas.width, edCanvas.height);
+  $('#edCrop').hidden = !cropping;
+  if (cropping) edPlaceBox();
+}
+function edPlaceBox() {
+  const c = edCrop();
+  Object.assign(edBox.style, { left: `${c.x * 100}%`, top: `${c.y * 100}%`, width: `${c.w * 100}%`, height: `${c.h * 100}%` });
+}
+window.addEventListener('resize', () => { if (!editor.hidden) edSchedule(edDraw); });
+
+// commit: a finished step for undo (a slider while dragging isn't one until it's let go).
+function edChanged(geometry, commit = true) {
+  ed.dirty = !isIdentity(ed.edits);
+  if (commit) {
+    const snap = JSON.stringify(ed.edits);
+    if (snap !== ed.hist[ed.hi]) { ed.hist = ed.hist.slice(0, ed.hi + 1); ed.hist.push(snap); if (ed.hist.length > 100) ed.hist.shift(); ed.hi = ed.hist.length - 1; }
+  }
+  edSyncButtons();
+  edSchedule(geometry ? edGeometry : edColor);
+}
+function edUndo(d) {
+  const i = ed.hi + d;
+  if (i < 0 || i >= ed.hist.length || ed.saving) return;
+  const before = ed.edits;
+  ed.hi = i; ed.edits = JSON.parse(ed.hist[i]);
+  const geo = ['rotate', 'flipH', 'flipV', 'straighten'].some((k) => before[k] !== ed.edits[k]);
+  edChanged(geo, false); edTabs();
+}
+function edSyncButtons() {
+  $('#edSave').disabled = !ed.dirty || ed.saving;
+  $('#edReset').disabled = !ed.dirty || ed.saving;
+  $('#edUndo').disabled = ed.hi <= 0 || ed.saving;
+  $('#edRedo').disabled = ed.hi >= ed.hist.length - 1 || ed.saving;
+}
+
+// ----- Tools -----
+const ASPECTS = [['free', 'Free'], ['orig', 'Original'], ['1', 'Square'], ['4:3', '4:3'], ['3:2', '3:2'], ['16:9', '16:9']];
+const fmtAdj = (v) => (v > 0 ? `+${v}` : String(v));
+const fmtDeg = (v) => `${v > 0 ? '+' : ''}${(+v).toFixed(1)}°`;
+const sliderHtml = (k, label, min, max, step, value, fmt) => `<div class="ed-slider"><label for="edA-${k}" title="Double-click to reset">${label}</label>
+  <input type="range" id="edA-${k}" data-adj="${k}" min="${min}" max="${max}" step="${step}" value="${value}"><output>${fmt(value)}</output></div>`;
+function edTabs() {
+  $$('.ed-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === ed.tab));
+  const t = $('#edTools'), E = ed.edits;
+  if (ed.tab === 'crop') {
+    t.innerHTML = `<div class="ed-col wide"><div class="ed-row">
+        <button class="ed-tool" data-act="rotl">${ED_ICON.rotl}Left</button>
+        <button class="ed-tool" data-act="rotr">${ED_ICON.rotr}Right</button>
+        <button class="ed-tool${E.flipH ? ' on' : ''}" data-act="fliph">${ED_ICON.fliph}Flip</button>
+        <button class="ed-tool${E.flipV ? ' on' : ''}" data-act="flipv">${ED_ICON.flipv}Flip vertical</button>
+      </div>
+      ${sliderHtml('straighten', 'Straighten', -MAX_STRAIGHTEN, MAX_STRAIGHTEN, 0.1, E.straighten, fmtDeg)}
+      <div class="ed-row">${ASPECTS.map(([k, l]) => `<button class="ed-chip${ed.aspect === k ? ' on' : ''}" data-aspect="${k}">${l}</button>`).join('')}</div></div>`;
+  } else if (ed.tab === 'adjust') {
+    const auto = `<button class="ed-chip auto" data-act="auto">${ED_ICON.auto}Auto</button>`;
+    if (edPhone()) {
+      // Phones: pick one adjustment, then one big slider. A dot marks the ones in use.
+      const cur = ADJUSTMENTS.find(([k]) => k === ed.adj) || ADJUSTMENTS[0];
+      t.innerHTML = `<div class="ed-col"><div class="ed-adjs">${auto}${ADJUSTMENTS.map(([k, l]) => `<button class="ed-chip${k === cur[0] ? ' on' : ''}${E[k] ? ' set' : ''}" data-pick="${k}">${l}</button>`).join('')}</div>
+        ${sliderHtml(cur[0], cur[1], cur[2], 100, 1, E[cur[0]], fmtAdj)}</div>`;
+      const on = $('.ed-adjs .on', t); if (on) on.parentElement.scrollLeft = on.offsetLeft - (on.parentElement.clientWidth - on.offsetWidth) / 2;
+    } else {
+      t.innerHTML = `<div class="ed-col wide"><div class="ed-grid">${ADJUSTMENTS.map(([k, l, min]) => sliderHtml(k, l, min, 100, 1, E[k], fmtAdj)).join('')}</div><div class="ed-row">${auto}</div></div>`;
+    }
+  } else {
+    t.innerHTML = `<div class="ed-filters">${FILTERS.map(([k, l]) => `<button class="ed-filter${E.filter === k ? ' on' : ''}" data-filter="${k}"><canvas width="128" height="128"></canvas>${l}</button>`).join('')}</div>`;
+    edFilterThumbs();
+  }
+  edDraw();
+}
+// Small previews of each filter, on the current crop with the current adjustments.
+function edFilterThumbs() {
+  if (!ed.geo) return;
+  const c = edCrop(), S = 128;
+  const side = Math.min(c.w * ed.geo.width, c.h * ed.geo.height);
+  const sx = c.x * ed.geo.width + (c.w * ed.geo.width - side) / 2, sy = c.y * ed.geo.height + (c.h * ed.geo.height - side) / 2;
+  const tmp = document.createElement('canvas'); tmp.width = tmp.height = S;
+  const tctx = tmp.getContext('2d', { willReadFrequently: true });
+  tctx.drawImage(ed.geo, sx, sy, side, side, 0, 0, S, S);
+  const src = tctx.getImageData(0, 0, S, S);
+  $$('.ed-filter').forEach((b) => {
+    const d = new ImageData(new Uint8ClampedArray(src.data), S, S);
+    b.querySelector('canvas').getContext('2d').putImageData(applyColor(d, { ...ed.edits, filter: b.dataset.filter }), 0, 0);
+  });
+}
+
+$('.ed-tabs').addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b && b.dataset.tab !== ed.tab) { ed.tab = b.dataset.tab; edTabs(); } });
+$('#edTools').addEventListener('click', (e) => {
+  const act = e.target.closest('[data-act]')?.dataset.act, asp = e.target.closest('[data-aspect]')?.dataset.aspect;
+  const fil = e.target.closest('[data-filter]')?.dataset.filter, pick = e.target.closest('[data-pick]')?.dataset.pick;
+  const E = ed.edits, c = edCrop();
+  if (act === 'rotl' || act === 'rotr') {
+    // Turning the picture turns the crop box with it. Flips applied before a turn swap axes.
+    const cw = act === 'rotr';
+    E.rotate = (E.rotate + (cw ? 90 : 270)) % 360;
+    [E.flipH, E.flipV] = E.flipH !== E.flipV ? [E.flipV, E.flipH] : [E.flipH, E.flipV];
+    if (E.crop) E.crop = cw ? { x: 1 - c.y - c.h, y: c.x, w: c.h, h: c.w } : { x: c.y, y: 1 - c.x - c.w, w: c.h, h: c.w };
+    edChanged(true); edTabs(); return;
+  }
+  if (act === 'fliph' || act === 'flipv') {
+    // A mirror turns a straightening angle the other way.
+    if (act === 'fliph') { E.flipH = !E.flipH; if (E.crop) E.crop = { ...c, x: 1 - c.x - c.w }; }
+    else { E.flipV = !E.flipV; if (E.crop) E.crop = { ...c, y: 1 - c.y - c.h }; }
+    E.straighten = -E.straighten || 0;
+    edChanged(true); edTabs(); return;
+  }
+  if (act === 'auto') {
+    if (!ed.geoData) return;
+    Object.assign(E, autoAdjust(ed.geoData.data));
+    edChanged(false); edTabs(); toast('Auto adjusted light and color. Undo puts it back.'); return;
+  }
+  if (pick) { ed.adj = pick; edTabs(); return; }
+  if (asp) { ed.aspect = asp; edApplyAspect(); edTabs(); return; }
+  if (fil) { E.filter = fil; $$('.ed-filter').forEach((b) => b.classList.toggle('on', b.dataset.filter === fil)); edChanged(false); }
+});
+// Sliders: preview while dragging, one undo step when let go.
+const edSlider = (e, commit) => {
+  const k = e.target.dataset?.adj; if (!k) return;
+  const v = +e.target.value;
+  ed.edits[k] = v; e.target.nextElementSibling.textContent = k === 'straighten' ? fmtDeg(v) : fmtAdj(v);
+  $(`[data-pick="${k}"]`)?.classList.toggle('set', !!v);
+  edChanged(k === 'straighten', commit);
+};
+$('#edTools').addEventListener('input', (e) => edSlider(e, false));
+$('#edTools').addEventListener('change', (e) => edSlider(e, true));
+$('#edTools').addEventListener('dblclick', (e) => {
+  const s = e.target.closest('.ed-slider'); if (!s) return;
+  const input = $('input', s); input.value = 0;
+  input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true }));
+});
+// Straightening: show a fine grid while the slider moves.
+$('#edTools').addEventListener('pointerdown', (e) => { if (e.target.id === 'edA-straighten') edBox.classList.add('fine'); });
+document.addEventListener('pointerup', () => edBox.classList.remove('fine'));
+
+// Width / height of the chosen aspect, in crop fractions (the picture isn't square).
+function edAspect() {
+  if (ed.aspect === 'free' || !ed.geo) return null;
+  const W = ed.geo.width, H = ed.geo.height;
+  let r = ed.aspect === 'orig' ? W / H : ed.aspect === '1' ? 1 : ed.aspect.split(':').reduce((a, b) => a / b);
+  if (ed.aspect !== 'orig' && ed.aspect !== '1' && H > W) r = 1 / r; // follow the picture's orientation
+  return r * (H / W);
+}
+// Largest box of the chosen shape, centered on the current one.
+function edApplyAspect() {
+  const a = edAspect(); if (!a) return;
+  const c = edCrop(), cx = c.x + c.w / 2, cy = c.y + c.h / 2;
+  let w = c.w, h = w / a;
+  if (h > c.h) { h = c.h; w = h * a; }
+  if (!ed.edits.crop) { w = 1; h = w / a; if (h > 1) { h = 1; w = a; } }
+  const x = Math.min(Math.max(0, cx - w / 2), 1 - w), y = Math.min(Math.max(0, cy - h / 2), 1 - h);
+  ed.edits.crop = { x, y, w, h };
+  edCropDone();
+}
+function edCropDone() { ed.edits = normalizeEdits(ed.edits); edPlaceBox(); edChanged(false); }
+
+// Drag the crop box, or its corners and edges. Pointer events cover mouse, touch and pen.
+let edDrag = null;
+edBox.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  edDrag = { h: e.target.dataset.h || 'move', x: e.clientX, y: e.clientY, c: { ...edCrop() }, r: edFrame.getBoundingClientRect() };
+  edBox.setPointerCapture(e.pointerId);
+});
+edBox.addEventListener('pointermove', (e) => {
+  if (!edDrag) return;
+  const { h, c, r } = edDrag, dx = (e.clientX - edDrag.x) / r.width, dy = (e.clientY - edDrag.y) / r.height;
+  const MIN = 0.04;
+  let { x, y, w, h: hh } = c;
+  if (h === 'move') { x = Math.min(Math.max(0, c.x + dx), 1 - c.w); y = Math.min(Math.max(0, c.y + dy), 1 - c.h); }
+  else {
+    let l = c.x, t = c.y, rr = c.x + c.w, b = c.y + c.h;
+    if (h.includes('w')) l = Math.min(Math.max(0, l + dx), rr - MIN);
+    if (h.includes('e')) rr = Math.max(Math.min(1, rr + dx), l + MIN);
+    if (h.includes('n')) t = Math.min(Math.max(0, t + dy), b - MIN);
+    if (h.includes('s')) b = Math.max(Math.min(1, b + dy), t + MIN);
+    const a = edAspect();
+    if (a) {
+      // Keep the shape: size follows the dragged side, anchored on the opposite side.
+      let nw = rr - l, nh = b - t;
+      if (h === 'n' || h === 's') nw = nh * a; else if (h === 'e' || h === 'w') nh = nw / a; else if (nw / nh > a) nh = nw / a; else nw = nh * a;
+      const ax = h.includes('w') ? c.x + c.w : h.includes('e') ? c.x : c.x + c.w / 2;
+      const ay = h.includes('n') ? c.y + c.h : h.includes('s') ? c.y : c.y + c.h / 2;
+      const maxW = h.includes('w') ? ax : h.includes('e') ? 1 - ax : 2 * Math.min(ax, 1 - ax);
+      const maxH = h.includes('n') ? ay : h.includes('s') ? 1 - ay : 2 * Math.min(ay, 1 - ay);
+      const k = Math.min(1, maxW / nw, maxH / nh); nw *= k; nh *= k;
+      l = h.includes('w') ? ax - nw : h.includes('e') ? ax : ax - nw / 2;
+      t = h.includes('n') ? ay - nh : h.includes('s') ? ay : ay - nh / 2;
+      rr = l + nw; b = t + nh;
+    }
+    x = l; y = t; w = rr - l; hh = b - t;
+  }
+  ed.edits.crop = { x, y, w, h: hh };
+  edPlaceBox();
+});
+const edDragEnd = () => { if (edDrag) { edDrag = null; edCropDone(); } };
+edBox.addEventListener('pointerup', edDragEnd);
+edBox.addEventListener('pointercancel', edDragEnd);
+
+// Hold to see the original.
+const edCompare = (on) => { if (ed.compare === on || !ed.base) return; ed.compare = on; edDraw(); };
+$('#edCompare').addEventListener('pointerdown', (e) => { e.preventDefault(); edCompare(true); });
+['pointerup', 'pointerleave', 'pointercancel'].forEach((t) => $('#edCompare').addEventListener(t, () => edCompare(false)));
+$('#edCompare').addEventListener('contextmenu', (e) => e.preventDefault());
+
+$('#edReset').onclick = () => { ed.edits = blankEdits(); ed.aspect = 'free'; edChanged(true); edTabs(); };
+$('#edUndo').onclick = () => edUndo(-1);
+$('#edRedo').onclick = () => edUndo(1);
+$('#edCancel').onclick = () => closeEditor();
+$('#vEdit').onclick = () => openEditor();
+// Editor keys: Ctrl/Cmd+Z undo, Shift+Ctrl/Cmd+Z or Ctrl+Y redo, Ctrl/Cmd+S save, \ (held) compare.
+document.addEventListener('keydown', (e) => {
+  if (editor.hidden || !$('#modal').hidden) return;
+  const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+  if (mod && k === 'z') { e.preventDefault(); edUndo(e.shiftKey ? 1 : -1); }
+  else if (mod && k === 'y') { e.preventDefault(); edUndo(1); }
+  else if (mod && k === 's') { e.preventDefault(); $('#edSave').click(); }
+  else if (e.key === '\\' && !e.repeat) edCompare(true);
+});
+document.addEventListener('keyup', (e) => { if (e.key === '\\') edCompare(false); });
+
+// Save as a copy, or (for what you may delete) replace: save the copy, original to the trash.
+function edSaveChoice(p) {
+  return new Promise((resolve) => {
+    const body = $('#modalBody');
+    body.innerHTML = `<h2>Save your edits</h2>
+      <div class="ed-choice">
+        <button class="btn primary block" data-v="copy">Save as a copy</button>
+        <small>Keeps the original. The copy sits next to it.</small>
+        <button class="btn block" data-v="replace">Replace the original</button>
+        <small>The original moves to the trash, where you can restore it for ${state.trashDays || 30} days.${p.read_only ? ` After that it's deleted from ${esc(p.source_name || 'the drive')}.` : ''}</small>
+      </div>
+      <div class="row"><button class="btn ghost" data-v="">Cancel</button></div>`;
+    openModal(); $('[data-v="copy"]', body).focus();
+    body.onclick = (e) => { const b = e.target.closest('[data-v]'); if (b) { closeModal(); resolve(b.dataset.v || null); } };
+    modalEscape = () => { closeModal(); resolve(null); };
+  });
+}
+$('#edSave').onclick = async () => {
+  if (!ed.dirty || ed.saving) return;
+  const p = ed.photo;
+  const mode = canDelete(p) ? await edSaveChoice(p) : 'copy';
+  if (!mode) return;
+  ed.saving = true; edSyncButtons(); edBusy(mode === 'replace' ? 'Saving…' : 'Saving a copy…');
+  try {
+    const r = await api(`/api/photos/${p.id}/edit`, { method: 'POST', body: { edits: ed.edits, replace: mode === 'replace' } });
+    ed.dirty = false; ed.saving = false; edBusy(null);
+    await closeEditor();
+    // The copy sorts right before the original (same date, newer): show it in the viewer.
+    if (r.photo && !state.photos.some((x) => x.id === r.photo.id)) {
+      const at = state.photos.indexOf(p);
+      if (at >= 0) { state.photos.splice(at, 0, r.photo); state.byId?.set(r.photo.id, r.photo); vIndex = at; }
+    } else if (r.photo) vIndex = state.photos.findIndex((x) => x.id === r.photo.id);
+    if (r.replaced) {
+      const at = state.photos.indexOf(p);
+      if (at >= 0) { state.photos.splice(at, 1); state.byId?.delete(p.id); if (at < vIndex) vIndex--; }
+      view.querySelector(`.tile[data-id="${p.id}"]`)?.remove();
+    }
+    vDirty = true; showItem(); loadStats();
+    if (r.replaced) toast(`Saved. The original is in the trash for ${r.trash_days} days.`, { label: 'Undo', run: async () => {
+      await api('/api/photos/bulk', { method: 'POST', body: { ids: [p.id], action: 'restore' } });
+      await api('/api/photos/bulk', { method: 'POST', body: { ids: [r.photo.id], action: 'delete' } });
+      await api('/api/photos/bulk', { method: 'POST', body: { ids: [r.photo.id], action: 'purge' } }).catch(() => {});
+      toast('Original restored'); closeViewer(); route();
+    } });
+    else toast(r.status === 'duplicate' ? 'You already saved this exact edit' : r.saved_to?.drive ? `Saved a copy next to the original on ${r.saved_to.drive}` : 'Saved an edited copy. The original is unchanged.');
+  } catch (e) {
+    ed.saving = false; edBusy(null); edSyncButtons();
+    toast(e.message || "Couldn't save the edit");
+  }
+};

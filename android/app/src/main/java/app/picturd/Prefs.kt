@@ -62,6 +62,11 @@ class Prefs(context: Context) {
         get() = p.getLong("since", 0)
         set(v) = p.edit().putLong("since", v).apply()
 
+    /** Where "Share > Picturd" sent files last time: 0 = library, else a drive id. */
+    var lastUploadTarget: Long
+        get() = p.getLong("last_upload_target", 0)
+        set(v) = p.edit().putLong("last_upload_target", v).apply()
+
     // Status shown on the backup screen.
     var lastRun: Long
         get() = p.getLong("last_run", 0)
@@ -69,6 +74,14 @@ class Prefs(context: Context) {
     var lastMessage: String
         get() = p.getString("last_message", "") ?: ""
         set(v) = p.edit().putString("last_message", v).apply()
+
+    // Built-in updater: when it last looked, and a version the person chose to skip.
+    var lastUpdateCheck: Long
+        get() = p.getLong("last_update_check", 0)
+        set(v) = p.edit().putLong("last_update_check", v).apply()
+    var skippedBuild: Int
+        get() = p.getInt("skipped_build", 0)
+        set(v) = p.edit().putInt("skipped_build", v).apply()
 
     fun signOut() {
         p.edit().remove("token").putBoolean("backup_on", false).apply()

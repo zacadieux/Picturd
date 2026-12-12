@@ -20,7 +20,6 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -35,16 +34,22 @@ import kotlinx.coroutines.withContext
  * The page shows a "Phone backup" menu item that opens the native backup screen.
  */
 class MainActivity : AppCompatActivity() {
+    companion object {
+        /** Set by LoginActivity: offer backup setup once, right after signing in. */
+        const val EXTRA_OFFER_BACKUP = "offer_backup"
+    }
+
     private lateinit var prefs: Prefs
     private lateinit var web: WebView
     private lateinit var root: FrameLayout
-    private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var fullscreen: View? = null
     private var lastReload = 0L
 
-    private val pickFiles = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
-        fileCallback = null
+    /** The upload page: the phone's photo picker, then where the files go, then their progress. */
+    private fun openUpload(albumId: Long) {
+        startActivity(Intent(this, UploadActivity::class.java)
+            .setAction(UploadActivity.ACTION_UPLOAD)
+            .putExtra(UploadActivity.EXTRA_ALBUM, albumId))
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -84,15 +89,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
         web.webChromeClient = object : WebChromeClient() {
+            // Any file input on the page (an older server's Upload button) opens the app's upload page instead.
             override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
-                fileCallback?.onReceiveValue(null)
-                fileCallback = callback
-                val intent = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("*/*")
-                    .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
-                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
-                return try { pickFiles.launch(Intent.createChooser(intent, "Choose photos or videos")); true }
-                catch (e: ActivityNotFoundException) { fileCallback = null; false }
+                callback.onReceiveValue(null)
+                openUpload(0L)
+                return true
             }
             // Full-screen video.
             override fun onShowCustomView(view: View, callback: CustomViewCallback) {
@@ -117,9 +118,32 @@ class MainActivity : AppCompatActivity() {
         })
 
         if (savedInstanceState != null) web.restoreState(savedInstanceState) else web.loadUrl(prefs.server + "/")
+        // When an upload from the upload page finishes, show the new photos.
+        lifecycleScope.launch {
+            var wasRunning = Uploads.state.value.running
+            Uploads.state.collect { st ->
+                if (wasRunning && !st.running) web.evaluateJavascript("window.picturdRefresh && window.picturdRefresh()", null)
+                wasRunning = st.running
+            }
+        }
         Backup.schedule(this)
-        // First time: go straight to backup setup.
-        if (savedInstanceState == null && !prefs.configured) startActivity(Intent(this, BackupActivity::class.java))
+        // Built-in updater: offer a new version of the app now and then, and show what the installer says.
+        if (savedInstanceState == null) AppUpdater.checkQuietly(this, this)
+        lifecycleScope.launch {
+            AppUpdater.events.collect { msg ->
+                if (msg == null) return@collect
+                AppUpdater.events.value = null
+                androidx.appcompat.app.AlertDialog.Builder(this@MainActivity).setMessage(msg)
+                    .setPositiveButton("Download") { _, _ -> AppUpdater.openLink(this@MainActivity, AppUpdater.APK_URL) }
+                    .setNegativeButton("Close", null).show()
+            }
+        }
+        // The app opens on the timeline. Backup setup is offered once, right after signing in,
+        // if it isn't set up yet; after that it's under Phone backup in the menu.
+        if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_OFFER_BACKUP, false) && !prefs.configured) {
+            intent.removeExtra(EXTRA_OFFER_BACKUP)
+            startActivity(Intent(this, BackupActivity::class.java))
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -165,6 +189,13 @@ class MainActivity : AppCompatActivity() {
     /** Called from the web page (window.PicturdApp). */
     inner class Bridge {
         @JavascriptInterface fun openBackup() = runOnUiThread { startActivity(Intent(this@MainActivity, BackupActivity::class.java)) }
+        /** The page's Upload button: open the native upload page, which starts with the photo picker. */
+        @JavascriptInterface fun upload(albumId: String) = runOnUiThread {
+            openUpload(albumId.toLongOrNull() ?: 0L)
+        }
+        /** The page's "App updates" menu item. */
+        @JavascriptInterface fun checkForUpdate() = runOnUiThread { AppUpdater.checkNow(this@MainActivity, this@MainActivity) }
+        @JavascriptInterface fun appVersion(): String = BuildConfig.VERSION_NAME
         @JavascriptInterface fun download(url: String) = runOnUiThread {
             if (url.startsWith(prefs.server + "/")) download(url, null, "application/zip")
         }

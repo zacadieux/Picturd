@@ -42,6 +42,8 @@ All of these are optional.
 | `TRASH_DAYS` | `30` | Days deleted items stay in the trash |
 | `SCAN_CONCURRENCY` | `3` | Files a drive scan indexes at once (1 to 8). Lower it on a slow NAS or a small CPU |
 | `DUPLICATE_SIMILARITY` | `4` | How alike two photos must be to show as look-alikes on the Duplicates page (0 to 12, lower is stricter) |
+| `PICTURD_UPDATE_URL` | the `server-latest` release's `latest.json` | Where Picturd checks for new versions. `off` turns the check off |
+| `PICTURD_UPDATE_WEBHOOK` | empty | A redeploy webhook (Portainer Business stack webhook) that **Update now** calls when the Docker socket isn't mounted |
 
 ## Drives (scan existing folders and disks)
 
@@ -85,6 +87,24 @@ Now everyone who can see the drive gets a choice when they upload: **My library*
 Open `http://<your-server>:3000`. The first account you create becomes the admin. Add accounts for everyone else under **Settings → Users**.
 
 ## Updating
+
+### From inside Picturd (built-in updater)
+
+Picturd checks for a new version every few hours. When one is out, admins get a notice and **Settings → Server** shows the version and what's new.
+
+To install it with one click (**Update now**), let Picturd manage its own container by adding the Docker socket to the stack's `volumes:` and updating the stack once:
+
+```yaml
+      - /var/run/docker.sock:/var/run/docker.sock
+```
+
+Picturd then pulls its image again (the same tag the stack uses, so this needs `latest` or a `0.x` tag, not a pinned version) and starts a short-lived helper container that swaps the old container for a new one with the same settings, ports, volumes and networks. If the new version doesn't start and pass its health check, the helper puts the old container back. The page reloads by itself on the new version.
+
+The Docker socket gives Picturd admins control of Docker on that machine. If you'd rather not, leave it out: Picturd still tells you about updates, and you apply them in Portainer as below. With Portainer Business you can instead set `PICTURD_UPDATE_WEBHOOK` to the stack's webhook URL, and **Update now** calls it.
+
+To turn the update check off, set `PICTURD_UPDATE_URL` to `off`.
+
+### From Portainer
 
 - **Following `latest`**: open the stack, click **Update the stack**, and tick **Re-pull image and redeploy**. With GitOps updates and Re-pull image turned on, Portainer does this for you.
 - **Pinned tag**: change `PICTURD_TAG` to the new version (for example `0.10.0`) and update the stack.

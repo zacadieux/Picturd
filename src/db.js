@@ -15,6 +15,11 @@ for (const d of Object.values(DIRS)) fs.mkdirSync(d, { recursive: true });
 const db = new Database(path.join(DATA_DIR, 'picturd.db'));
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
+// WAL with synchronous=NORMAL is SQLite's recommended pairing: no corruption on a crash, and a
+// commit no longer waits for a disk flush, which made drive scans and big uploads slow.
+db.pragma('synchronous = NORMAL');
+db.pragma('temp_store = MEMORY');
+db.pragma('cache_size = -32000'); // 32 MB page cache (default is 2 MB)
 
 const SCHEMA_VERSION = 9;
 
@@ -251,5 +256,12 @@ if (db.pragma('user_version', { simple: true }) < 9) {
 // The timeline mixes uploads and drives, so it pages through all photos by date. Without this
 // index every page sorted the whole table (about 80 ms at 200k items; about 1 ms with it).
 db.exec('CREATE INDEX IF NOT EXISTS idx_photos_taken_all ON photos(taken_at DESC, id DESC)');
+// The Videos page walks only the videos, newest first, instead of every item looking for them.
+db.exec("CREATE INDEX IF NOT EXISTS idx_photos_videos ON photos(taken_at DESC, id DESC) WHERE media_type = 'video'");
 
-module.exports = { db, DIRS };
+// Changes whenever the database does: through this process (total_changes) or another one, such
+// as `node src/import.js` (data_version). Cached query results compare it to know they are stale.
+const changesStmt = db.prepare('SELECT total_changes() AS n');
+const dbVersion = () => `${changesStmt.get().n}:${db.pragma('data_version', { simple: true })}`;
+
+module.exports = { db, DIRS, dbVersion };

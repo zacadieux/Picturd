@@ -22,6 +22,7 @@ A small, self-hosted photo and video gallery for a household or a group of frien
 - **Search** by date, filename, camera, lens, drive folder or type: `2023`, `june 2024`, `2024-06-15`, `IMG_42`, `rome` (matches a drive folder named Rome), `videos`. There is also a from/to date range filter.
 - **Multi-select**: click the circle on an item, Shift-click for a range, or select a whole day at once.
 - **Shared albums**: share an album with other people on the server, as **Can view** or **Can add**. They find it under Albums → Shared with you, can browse, open and download it, and with Can add they upload or add their own photos and take out what they added. Shared photos don't show up in their own timeline. Leaving an album, or being removed from it, takes out what that person added.
+- **Photo editing**: the pencil in the viewer (or E) opens an editor that works with a mouse or a finger: crop (free or Original, Square, 4:3, 3:2, 16:9), rotate, straighten (±45°, the frame fills itself), flip; brightness, contrast, highlights, shadows, saturation, warmth, vignette and sharpness, plus **Auto**; filters (Vivid, Warm, Cool, Fade, Mono, Noir, Sepia); undo/redo (Ctrl+Z, Ctrl+Shift+Z) and hold-to-compare. The server renders the edits from the full-size original with the same pixel code as the preview. **Save as a copy** saves a new photo, "name (edited).jpg", with the same date, place and camera, in the same albums of yours; a drive photo's copy goes next to it in its folder when you're an admin or the drive takes uploads, otherwise into your own library. For what you may delete, **Replace the original** saves the copy and moves the original to the trash (restorable for TRASH_DAYS, with Undo).
 - **Duplicates**: a Duplicates page finds exact copies of the same file and photos that look the same (resized, re-saved or lightly edited), across your library and the drives you can see. Each set suggests the copy to keep (the largest, preferring one on a drive); you can pick another, move the rest to the trash, or mark a set as not duplicates. **Remove all exact copies** cleans up in one go, with Undo. Uploads also say when a file is already on a drive. Items indexed before this version are checked in the background.
 - **Download as zip**: select any number of items and click **Download**, or use **Download** on an album, to get the originals in one zip. It streams as it's made, without temp files, so large downloads (ZIP64 past 4 GB) start right away.
 - **Keyboard shortcuts**: `/` search, `u` upload, `← →` navigate, `Space` play or pause, `i` info, `f` favorite, `?` show all.
@@ -69,6 +70,10 @@ To back up, copy the `data` folder (stop the container first, or use `sqlite3 pi
 | `PICTURD_DRIVES_ROOT` | `/drives` | Drives must be mounted inside this folder (comma-separate several roots) |
 | `TRUST_PROXY` | empty | Set to `1` behind a reverse proxy so client IPs and secure cookies work |
 | `PICTURD_IMPORT_DIR` | `./import` | Folder mounted read-only at `/import` for bulk import |
+| `PICTURD_UPDATE_URL` | the `server-latest` release's `latest.json` | Where the built-in updater checks for new versions (`off` to turn it off) |
+| `PICTURD_UPDATE_WEBHOOK` | empty | Redeploy webhook that **Update now** calls when the Docker socket isn't mounted |
+
+Built-in updater: admins see new versions in **Settings → Server**. Mount `/var/run/docker.sock:/var/run/docker.sock` to install them with one click (see [deploy/PORTAINER.md](deploy/PORTAINER.md#updating)).
 
 ### Import an existing photo folder
 
@@ -141,6 +146,7 @@ All endpoints except `/api/auth/*` and `/healthz` need a signed-in session, and 
 | `GET` / `PUT` | `/api/albums/:id/shares` | members of an album; PUT (owner only) `{ shares: [{ user_id, can_add }] }` replaces them |
 | `POST` | `/api/albums/:id/leave` | leave an album shared with you |
 | `GET` | `/api/people` | everyone else on the server, for sharing |
+| `POST` | `/api/photos/:id/edit` | `{ edits: { rotate, flipH, flipV, straighten, crop: { x, y, w, h }, brightness, contrast, highlights, shadows, saturation, warmth, vignette, sharpness, filter }, replace? }`: save an edited copy (crop in 0..1 fractions, adjustments -100..100, sharpness 0..100, straighten ±45°). replace moves the original to the trash if you may delete it. Returns `{ status, photo, saved_to, replaced }` |
 | `POST` | `/api/duplicates/dismiss` | `{ key }`: not duplicates, hide this set |
 | `POST` | `/api/photos/zip` | form or JSON `ids` (comma-separated): the originals as one zip, streamed |
 | `GET` | `/api/albums/:id/zip` | a whole album as one zip |

@@ -2,13 +2,16 @@ const path = require('path');
 const fs = require('fs');
 const express = require('express');
 const multer = require('multer');
-const { db, DIRS } = require('./db');
-const { ingestFile, ingestToDrive, removePhotoFiles, derivativePath } = require('./ingest');
+const { db, DIRS, dbVersion } = require('./db');
+const { ingestFile, ingestToDrive, removePhotoFiles, derivativePath, indexDriveFile, pickDriveName, moveInto } = require('./ingest');
+const { renderEdited } = require('./edit');
 const drives = require('./drives');
 const { parseQuery } = require('./search');
 const auth = require('./auth');
-const { streamZip } = require('./zip');
+const { planZip, streamZip } = require('./zip');
 const dupes = require('./dupes');
+const { gzipResponses, staticGzip } = require('./compress');
+const updater = require('./updater');
 
 const PORT = +process.env.PORT || 3000;
 // Subquery: ids of enabled drives a user (bound parameter) can see.
@@ -25,12 +28,14 @@ app.use((req, res, next) => {
   res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "frame-ancestors 'none'", 'Referrer-Policy': 'same-origin' });
   next();
 });
+app.use(gzipResponses);
 app.use(express.json({ limit: '1mb' }));
 app.use((req, res, next) => { req.body ??= {}; next(); });
 app.use(auth.sameOrigin);
 app.use(auth.loadUser);
 
-app.get('/healthz', (req, res) => res.json({ ok: true }));
+// The version lets the web page notice when an update has restarted the server.
+app.get('/healthz', (req, res) => res.json({ ok: true, version: VERSION }));
 
 const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{1,31}$/i;
 const COLORS = ['#1f7a78', '#c2453d', '#e07a2f', '#7a5cc2', '#2f6fd6', '#3f8f4a', '#b8407e', '#5d6b73'];
@@ -98,7 +103,27 @@ app.post('/api/auth/logout', (req, res) => { auth.destroySession(req, res); res.
 app.use(['/api', '/media'], auth.requireUser);
 
 // ---------- Profile ----------
+// Answers that only change with the database, kept until it does (dbVersion), per key.
+const memoCache = new Map();
+function memo(key, fn) {
+  const version = dbVersion(), hit = memoCache.get(key);
+  if (hit?.version === version) return hit.value;
+  if (memoCache.size > 500) memoCache.clear();
+  const value = fn();
+  memoCache.set(key, { version, value });
+  return value;
+}
+// Counting a big library takes tens of ms, so the answer is kept until the database changes.
+const statsCache = new Map();
 function userStats(uid) {
+  const version = dbVersion(), hit = statsCache.get(uid);
+  if (hit?.version === version) return hit.stats;
+  if (statsCache.size > 200) statsCache.clear();
+  const stats = countUserStats(uid);
+  statsCache.set(uid, { version, stats });
+  return stats;
+}
+function countUserStats(uid) {
   const own = db.prepare(`SELECT COUNT(*) FILTER (WHERE media_type = 'image') AS photos, COUNT(*) FILTER (WHERE media_type = 'video') AS videos,
     IFNULL(SUM(size), 0) AS bytes, (SELECT COUNT(*) FROM albums WHERE user_id = ?) AS albums FROM photos WHERE user_id = ? AND deleted_at IS NULL`).get(uid, uid);
   const drive = db.prepare(`SELECT COUNT(*) AS n FROM photos WHERE source_id IN (${ACCESSIBLE_SOURCES})`).get(uid);
@@ -147,8 +172,17 @@ app.get('/api/server', auth.requireAdmin, (req, res) => {
     version: VERSION, node: process.version, data_dir: DIRS.root, drive_roots: drives.ROOTS, trash_days: TRASH_DAYS,
     max_upload_mb: MAX_UPLOAD_MB, disk, ...totals,
     users: db.prepare('SELECT COUNT(*) AS n FROM users').get().n,
-    db_bytes: (() => { try { return fs.statSync(path.join(DIRS.root, 'picturd.db')).size; } catch { return null; } })(),
+    // Recent writes sit in picturd.db-wal until SQLite folds them in, so count both files.
+    db_bytes: ['', '-wal'].reduce((n, ext) => { try { return n + fs.statSync(path.join(DIRS.root, `picturd.db${ext}`)).size; } catch { return n; } }, 0) || null,
   });
+});
+
+// ---------- Built-in updater (admins) ----------
+const sendUpdate = async (res) => res.json(await updater.status());
+app.get('/api/update', auth.requireAdmin, (req, res) => sendUpdate(res));
+app.post('/api/update/check', auth.requireAdmin, async (req, res) => { await updater.check(); sendUpdate(res); });
+app.post('/api/update/apply', auth.requireAdmin, async (req, res) => {
+  try { await updater.apply(); sendUpdate(res); } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
 });
 
 // ---------- User management (admins) ----------
@@ -327,7 +361,8 @@ function publicPhoto(p) {
   const { sha256, stored_name, user_id, file_mtime, fav, favorite, qhash, phash, deleted_by, ...rest } = p;
   // v changes whenever the file does (drive rescans), so cached thumbnails refresh.
   // drive_writable: an admin can delete this drive file through Picturd.
-  return { ...rest, favorite: !!(fav ?? favorite), read_only: !!p.source_id, drive_writable: p.source_id ? driveWritable(p.source_id) : undefined, v: sha256 ? sha256.slice(0, 10) : undefined };
+  // owner_id: who uploaded it (null for drive items), so the page offers delete and date edits only to them.
+  return { ...rest, owner_id: user_id ?? null, favorite: !!(fav ?? favorite), read_only: !!p.source_id, drive_writable: p.source_id ? driveWritable(p.source_id) : undefined, v: sha256 ? sha256.slice(0, 10) : undefined };
 }
 // A user sees their own uploads plus everything on drives they've been given access to.
 const VISIBLE = `(p.user_id = ? OR p.source_id IN (${ACCESSIBLE_SOURCES}))`;
@@ -336,13 +371,20 @@ const PHOTO_SELECT = `SELECT p.*, s.name AS source_name,
   FROM photos p LEFT JOIN sources s ON s.id = p.source_id`;
 // Same, minus anything in the trash: what timelines, albums and favorites work with.
 const LIVE = `(${VISIBLE} AND p.deleted_at IS NULL)`;
+// The same test written so SQLite can't answer it from the user and drive indexes (the leading +).
+// It then walks the newest-first index and stops once a page is full, instead of collecting and
+// sorting everything the person can see: at 100k items a page went from about 80 ms to about 1 ms.
+// That only pays when the person sees a fair share of the library (see walkTimeline).
+const LIVE_WALK = `((+p.user_id = ? OR +p.source_id IN (${ACCESSIBLE_SOURCES})) AND p.deleted_at IS NULL)`;
 // Items can also be seen through an album: one you own or that's shared with you, as long as
 // whoever added the item to it can still see it (2 params: the user id twice).
 const VISIBLE_TO = (alias, who) => `${alias}.deleted_at IS NULL AND (${alias}.user_id = ${who} OR ${alias}.source_id IN (SELECT sa.source_id FROM source_access sa
   JOIN sources s2 ON s2.id = sa.source_id WHERE sa.user_id = ${who} AND s2.enabled = 1))`;
 const ALBUM_VISIBLE = `EXISTS (SELECT 1 FROM album_photos apv JOIN albums av ON av.id = apv.album_id WHERE apv.photo_id = p.id
   AND (av.user_id = ? OR av.id IN (SELECT album_id FROM album_shares WHERE user_id = ?)) AND ${VISIBLE_TO('p', 'COALESCE(apv.added_by, av.user_id)')})`;
-const visiblePhoto = (req, id) => db.prepare(`${PHOTO_SELECT} WHERE p.id = ? AND (${VISIBLE} OR ${ALBUM_VISIBLE})`).get(req.user.id, +id, req.user.id, req.user.id, req.user.id, req.user.id);
+// Prepared once: every thumbnail, preview and original request runs it.
+const visiblePhotoStmt = db.prepare(`${PHOTO_SELECT} WHERE p.id = ? AND (${VISIBLE} OR ${ALBUM_VISIBLE})`);
+const visiblePhoto = (req, id) => visiblePhotoStmt.get(req.user.id, +id, req.user.id, req.user.id, req.user.id, req.user.id);
 // Your role in an album: 'owner', 'contributor' (can add) or 'viewer'; null if you can't see it.
 function albumRole(req, id) {
   const a = db.prepare('SELECT * FROM albums WHERE id = ?').get(+id);
@@ -371,7 +413,10 @@ const ownedIds = (req, ids, trashed = false) => {
     return canDeleteDrive(req, p) && !!visible.get(id, req.user.id, req.user.id);
   });
 };
-const MY_TRASH = '(p.deleted_at IS NOT NULL AND (p.user_id = ? OR p.deleted_by = ?))'; // 2 params: your id twice
+// 2 params: your id twice. Written as a lookup in the trash-only index: as a plain condition, SQLite
+// walked the whole timeline index to keep the date order (about 55 ms at 100k items, even with an
+// empty trash).
+const MY_TRASH = '(p.id IN (SELECT id FROM photos WHERE deleted_at IS NOT NULL AND (user_id = ? OR deleted_by = ?)))';
 const trashIds = db.transaction((ids, by = null) => { const st = db.prepare("UPDATE photos SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), deleted_by = ? WHERE id = ?"); ids.forEach((id) => st.run(by, id)); });
 const restoreIds = db.transaction((ids) => { const st = db.prepare('UPDATE photos SET deleted_at = NULL, deleted_by = NULL WHERE id = ?'); ids.forEach((id) => st.run(id)); });
 // One transaction for the rows (emptying a big trash was one disk sync per item), then the files.
@@ -449,9 +494,16 @@ app.get('/api/photos', (req, res) => {
     join = 'JOIN album_photos ap ON ap.photo_id = p.id AND ap.album_id = ? JOIN albums a ON a.id = ap.album_id'; joinParams.push(+req.query.album);
     where.unshift(VISIBLE_TO('p', 'COALESCE(ap.added_by, a.user_id)'));
   } else if (req.query.trash === '1') { where.unshift(MY_TRASH); params.unshift(uid, uid); }
-  else { where.unshift(LIVE); params.unshift(uid, uid); }
-  if (req.query.favorite === '1') { where.push('EXISTS(SELECT 1 FROM favorites f WHERE f.photo_id = p.id AND f.user_id = ?)'); params.push(uid); }
-  if (req.query.type === 'video' || req.query.type === 'image') { where.push('media_type = ?'); params.push(req.query.type); }
+  else {
+    const walk = !req.query.favorite && !req.query.source && (req.query.type === 'video' || walkTimeline(uid, Math.min(+req.query.limit || 200, 2000)));
+    where.unshift(walk ? LIVE_WALK : LIVE); params.unshift(uid, uid);
+  }
+  // Favorites are few next to a whole library, so start from them: walking the timeline index and
+  // checking each item took about 35 ms at 100k items; this takes about 3 ms.
+  if (req.query.favorite === '1') { where.push('p.id IN (SELECT photo_id FROM favorites WHERE user_id = ?)'); params.push(uid); }
+  // Written out (not a ? parameter) so SQLite can use the videos-only index.
+  if (req.query.type === 'video') where.push("media_type = 'video'");
+  else if (req.query.type === 'image') where.push("media_type = 'image'");
   if (req.query.source === 'uploads') { where.push('p.user_id = ?'); params.push(uid); }
   else if (req.query.source) { where.push('p.source_id = ?'); params.push(+req.query.source); }
   if (req.query.from) { where.push('taken_at >= ?'); params.push(req.query.from); }
@@ -495,6 +547,59 @@ app.patch('/api/photos/:id', (req, res) => {
     db.prepare("UPDATE photos SET taken_at = ?, taken_at_source = 'manual' WHERE id = ?").run(req.body.taken_at.slice(0, 19).padEnd(19, ':00'), p.id);
   }
   res.json(publicPhoto(visiblePhoto(req, p.id)));
+});
+
+// Save an edited copy. The original is never changed. A drive photo's copy goes next to it
+// when this person may write to that drive (an admin, or a drive that takes uploads);
+// anything else goes into their own library. The copy keeps the date, place and camera,
+// and joins the albums of yours the original is in. With replace, the original then moves to the trash.
+app.post('/api/photos/:id/edit', async (req, res) => {
+  const p = visiblePhoto(req, req.params.id);
+  if (!p || p.deleted_at) return res.status(404).json({ error: 'Not found' });
+  if (p.media_type !== 'image') return res.status(400).json({ error: 'Only photos can be edited' });
+  const src = originalPath(p);
+  if (!src || !fs.existsSync(src)) return res.status(409).json({ error: "The original file isn't available. Is its drive connected?" });
+  let out;
+  try { out = await renderEdited(src, p, req.body?.edits); }
+  catch (e) { return res.status(e.status || 500).json({ error: e.status ? e.message : `Couldn't edit this photo: ${e.message}` }); }
+
+  let source = null;
+  if (p.source_id && req.body?.saveTo !== 'library') {
+    const s = db.prepare(`SELECT * FROM sources WHERE id = ? AND enabled = 1 AND id IN (${ACCESSIBLE_SOURCES})`).get(p.source_id, req.user.id);
+    if (s && (req.user.is_admin || s.allow_uploads) && fs.existsSync(s.path) && writable(path.join(s.path, path.dirname(p.rel_path)))) source = s;
+  }
+  let id, status = 'added';
+  try {
+    if (source) {
+      const { rel, same } = await pickDriveName(out.tmp, source, path.dirname(p.rel_path), out.name);
+      const dest = path.join(source.path, rel);
+      const existing = same && db.prepare('SELECT id FROM photos WHERE source_id = ? AND rel_path = ?').get(source.id, rel);
+      if (existing) { fs.rmSync(out.tmp, { force: true }); id = existing.id; status = 'duplicate'; }
+      else {
+        if (same) fs.rmSync(out.tmp, { force: true }); else moveInto(out.tmp, dest);
+        id = await indexDriveFile(source.id, source.path, rel, fs.statSync(dest));
+      }
+      writableCache.delete(source.id);
+    } else {
+      const r = await ingestFile(out.tmp, out.name, { userId: req.user.id, move: true });
+      if (r.status === 'error') throw new Error(r.error);
+      id = r.photo.id; status = r.status;
+    }
+  } catch (e) {
+    fs.rmSync(out.tmp, { force: true });
+    return res.status(500).json({ error: `Couldn't save the edited copy: ${e.message}` });
+  }
+  // What Picturd knows about the original wins over what the copy's file says.
+  db.prepare(`UPDATE photos SET taken_at = @taken_at, taken_at_source = @taken_at_source, camera = @camera, lens = @lens, iso = @iso,
+    aperture = @aperture, exposure = @exposure, focal_length = @focal_length, latitude = @latitude, longitude = @longitude WHERE id = @id`).run({ ...p, id });
+  const addAlbum = db.prepare('INSERT OR IGNORE INTO album_photos (album_id, photo_id, added_by) VALUES (?, ?, NULL)');
+  for (const a of db.prepare('SELECT a.id FROM albums a JOIN album_photos ap ON ap.album_id = a.id WHERE ap.photo_id = ? AND a.user_id = ?').all(p.id, req.user.id)) addAlbum.run(a.id, id);
+  if (source) drives.syncAutoAlbums(source.id);
+  // replace: the original goes to the trash (restorable for TRASH_DAYS), for what you may delete.
+  let replaced = false;
+  if (req.body?.replace === true && id !== p.id && ownedIds(req, [p.id]).length) { trashIds([p.id], req.user.id); replaced = true; }
+  const saved = visiblePhoto(req, id);
+  res.json({ status, replaced, trash_days: TRASH_DAYS, photo: publicPhoto(saved), saved_to: source ? { drive: source.name, path: saved.rel_path } : { library: true } });
 });
 
 app.post('/api/photos/bulk', (req, res) => {
@@ -546,22 +651,58 @@ app.post('/api/trash/empty', (req, res) => {
 });
 
 // Months that have items, for the timeline scrubber.
-app.get('/api/timeline', (req, res) => {
-  const uploadsOnly = req.query.source === 'uploads' ? ' AND p.source_id IS NULL' : '';
-  const rows = db.prepare(`SELECT substr(taken_at,1,7) AS month, COUNT(*) AS count FROM photos p WHERE ${LIVE}${uploadsOnly} GROUP BY month ORDER BY month DESC`).all(req.user.id, req.user.id);
-  res.json({ months: rows, total: rows.reduce((s, r) => s + r.count, 0) });
-});
+// Counting every item by month reads the whole library (about 27 ms at 100k items) and the timeline
+// asks on every visit, so answers are kept until the database changes.
+const timelineStmts = {
+  all: db.prepare(`SELECT substr(taken_at,1,7) AS month, COUNT(*) AS count FROM photos p WHERE ${LIVE} GROUP BY month ORDER BY month DESC`),
+  uploads: db.prepare(`SELECT substr(taken_at,1,7) AS month, COUNT(*) AS count FROM photos p WHERE ${LIVE} AND p.source_id IS NULL GROUP BY month ORDER BY month DESC`),
+};
+const timelineCache = new Map();
+function timeline(uid, kind = 'all') {
+  const key = `${uid}:${kind}`, version = dbVersion();
+  let hit = timelineCache.get(key);
+  if (!hit || hit.version !== version) {
+    const rows = timelineStmts[kind].all(uid, uid);
+    hit = { version, body: { months: rows, total: rows.reduce((s, r) => s + r.count, 0) } };
+    if (timelineCache.size > 200) timelineCache.clear();
+    timelineCache.set(key, hit);
+  }
+  return hit.body;
+}
+app.get('/api/timeline', (req, res) => res.json(timeline(req.user.id, req.query.source === 'uploads' ? 'uploads' : 'all')));
+// Walking the whole library newest first reads about (library size / what you see) rows per item
+// shown; sorting what you see reads all of it once. Walk when that's cheaper, e.g. one person's
+// library or shared drives, and sort for someone who sees a small corner of a big server.
+const maxIdStmt = db.prepare('SELECT MAX(id) AS n FROM photos');
+function walkTimeline(uid, limit) {
+  const seen = timeline(uid).total, all = maxIdStmt.get().n || 0;
+  return seen > 0 && seen * seen >= limit * all;
+}
 
 // ---------- Duplicates ----------
 // Groups of items that are the same file, or look the same, among what this person can see.
 const groupKey = (g) => g.map((p) => p.id).sort((a, b) => a - b).join(',');
+const dupeLiteStmt = db.prepare(`SELECT p.id, p.qhash, p.phash, p.media_type FROM photos p WHERE ${LIVE}`);
+const dupeRowsStmt = db.prepare('SELECT p.*, s.name AS source_name FROM photos p LEFT JOIN sources s ON s.id = p.source_id WHERE p.id IN (SELECT value FROM json_each(?))');
+const unfingerprintedStmt = db.prepare('SELECT 1 FROM photos WHERE qhash IS NULL OR phash IS NULL LIMIT 1');
 app.get('/api/duplicates', (req, res) => {
+  // Kept until the database changes: grouping a big library takes a few hundred ms.
+  const body = memo(`dupes:${req.user.id}:${+req.query.limit || 300}`, () => {
+    if (!dupes.backfill.running && unfingerprintedStmt.get()) dupes.runBackfill();
+    return duplicatesFor(req);
+  });
+  res.json({ ...body, checking: dupes.backfill.running ? { done: dupes.backfill.done, total: dupes.backfill.total } : null });
+});
+function duplicatesFor(req) {
   const uid = req.user.id;
-  if (!dupes.backfill.running && db.prepare('SELECT 1 FROM photos WHERE qhash IS NULL OR phash IS NULL LIMIT 1').get()) dupes.runBackfill();
-  const rows = db.prepare(`SELECT p.*, s.name AS source_name FROM photos p LEFT JOIN sources s ON s.id = p.source_id WHERE ${LIVE}`).all(uid, uid);
+  // Group on just the fingerprints, then load full rows for the few items that are in a group:
+  // reading every column of every item took most of the time at 100k items.
+  const found = dupes.groupDuplicates(dupeLiteStmt.all(uid, uid));
+  const full = new Map(dupeRowsStmt.all(JSON.stringify(found.flat().map((r) => r.id))).map((r) => [r.id, r]));
   const dismissed = new Set(db.prepare('SELECT group_key FROM duplicate_dismissals WHERE user_id = ?').all(uid).map((r) => r.group_key));
   const favs = new Set(db.prepare('SELECT photo_id FROM favorites WHERE user_id = ?').all(uid).map((r) => r.photo_id));
-  const groups = dupes.groupDuplicates(rows).map((g) => {
+  const groups = found.map((lite) => {
+    const g = lite.map((r) => full.get(r.id)).filter(Boolean);
     const keep = dupes.pickKeeper(g);
     const exact = g.every((p) => p.qhash && p.qhash === g[0].qhash);
     // What "keep one" would move to the trash: what you can delete (your uploads; for admins,
@@ -578,7 +719,7 @@ app.get('/api/duplicates', (req, res) => {
     .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'exact' ? -1 : 1) || b.reclaim - a.reclaim || (a.photos[0].taken_at < b.photos[0].taken_at ? 1 : -1));
   const sum = (k, f) => groups.filter((g) => !k || g.kind === k).reduce((n, g) => n + f(g), 0);
   const limit = +req.query.limit || 300;
-  res.json({
+  return {
     groups: groups.slice(0, limit),
     total: groups.length,
     exact: { groups: sum('exact', () => 1), removable: sum('exact', (g) => g.removable.length), bytes: sum('exact', (g) => g.reclaim) },
@@ -586,9 +727,8 @@ app.get('/api/duplicates', (req, res) => {
     // Sets only on drives (nothing of yours to trash), and what "delete all" would trash in sets past the limit.
     drive_only: groups.filter((g) => !g.removable.length).length,
     more: groups.slice(limit).map((g) => ({ kind: g.kind, removable: g.removable })),
-    checking: dupes.backfill.running ? { done: dupes.backfill.done, total: dupes.backfill.total } : null,
-  });
-});
+  };
+}
 // "These aren't duplicates": hide this exact group from now on.
 app.post('/api/duplicates/dismiss', (req, res) => {
   const key = String(req.body.key || '');
@@ -609,13 +749,36 @@ function originalPath(p) {
   const src = db.prepare('SELECT path FROM sources WHERE id = ?').get(p.source_id);
   return src ? path.join(src.path, p.rel_path) : null;
 }
-async function sendZip(res, rows, filename) {
-  res.set({ 'Content-Type': 'application/zip', 'Cache-Control': 'no-store' });
-  res.attachment(filename);
+// Download progress: the page names each zip download with a random token, then asks
+// how far the server has got sending it. Works for any browser's own download and for
+// the Android download manager alike, since both just fetch the link.
+const zipProgress = new Map(); // `${userId}:${token}` -> { total, sent, count, done, error, at }
+const progressKey = (req, token) => (/^[A-Za-z0-9_-]{8,64}$/.test(String(token || '')) ? `${req.user.id}:${token}` : null);
+setInterval(() => { const old = Date.now() - 15 * 60e3; for (const [k, v] of zipProgress) if (v.at < old) zipProgress.delete(k); }, 60e3).unref();
+app.get('/api/downloads/:token', (req, res) => {
+  const p = zipProgress.get(progressKey(req, req.params.token));
+  if (!p) return res.json({ state: 'waiting' });
+  res.json({ state: p.error ? 'failed' : p.done ? 'done' : 'sending', total: p.total, sent: p.sent, count: p.count, skipped: p.skipped, error: p.error || undefined });
+});
+async function sendZip(req, res, rows, filename) {
   // taken_at is a naive local time: parse it as local so the zip shows the same clock time.
   const entries = rows.map((p) => ({ name: p.original_name || `item-${p.id}`, file: originalPath(p) || '', date: new Date(p.taken_at) }));
-  try { await streamZip(res, entries); res.end(); }
-  catch (e) { if (!/client went away/.test(e.message)) console.error('Zip download failed:', e.message); res.destroy(); }
+  const plan = await planZip(entries);
+  const key = progressKey(req, req.query.progress || req.body?.progress);
+  const prog = key ? { total: plan.size, sent: 0, count: plan.count, skipped: plan.skipped.length, done: false, error: null, at: Date.now() } : null;
+  if (key) zipProgress.set(key, prog);
+  res.set({ 'Content-Type': 'application/zip', 'Cache-Control': 'no-store', 'Content-Length': String(plan.size) });
+  res.attachment(filename);
+  try {
+    await streamZip(res, plan, prog && ((n) => { prog.sent = n; prog.at = Date.now(); }));
+    res.end();
+    if (prog) prog.done = true;
+  } catch (e) {
+    const gone = /client went away/.test(e.message);
+    if (!gone) console.error('Zip download failed:', e.message);
+    if (prog) { prog.error = gone ? 'The download was stopped' : e.message; prog.at = Date.now(); }
+    res.destroy();
+  }
 }
 const zipName = (name) => `${String(name).replace(/[\\/:]/g, '-').replace(/[*?"<>|\x00-\x1f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Picturd'}.zip`;
 // ids come from a form post (so the browser shows its own download progress) or JSON.
@@ -628,7 +791,7 @@ async function zipIds(req, res, raw) {
   const rows = ids.map((id) => st.get(id, req.user.id, req.user.id, req.user.id, req.user.id)).filter(Boolean)
     .sort((a, b) => (a.taken_at < b.taken_at ? -1 : a.taken_at > b.taken_at ? 1 : a.id - b.id));
   if (!rows.length) return res.status(404).json({ error: 'Not found' });
-  await sendZip(res, rows, zipName(`Picturd ${rows.length} ${rows.length === 1 ? 'item' : 'items'}`));
+  await sendZip(req, res, rows, zipName(`Picturd ${rows.length} ${rows.length === 1 ? 'item' : 'items'}`));
 }
 app.get('/api/albums/:id/zip', async (req, res) => {
   const a = albumRole(req, req.params.id)?.album;
@@ -636,7 +799,7 @@ app.get('/api/albums/:id/zip', async (req, res) => {
   const rows = db.prepare(`SELECT p.* FROM photos p JOIN album_photos ap ON ap.photo_id = p.id AND ap.album_id = ? JOIN albums a ON a.id = ap.album_id
     WHERE ${VISIBLE_TO('p', 'COALESCE(ap.added_by, a.user_id)')} ORDER BY p.taken_at, p.id LIMIT ${MAX_ZIP_ITEMS}`).all(a.id);
   if (!rows.length) return res.status(404).json({ error: 'This album is empty' });
-  await sendZip(res, rows, zipName(a.name));
+  await sendZip(req, res, rows, zipName(a.name));
 });
 
 // ---------- Media ----------
@@ -680,10 +843,13 @@ const ROLE = `CASE WHEN a.user_id = @me THEN 'owner' WHEN (SELECT can_add FROM a
 const MEMBER = `(a.user_id = @me OR a.id IN (SELECT album_id FROM album_shares WHERE user_id = @me))`;
 const withRole = (sql) => sql.replace('SELECT a.*,', `SELECT a.*, ${ROLE} AS role,`);
 const getAlbum = (req, id) => db.prepare(`${withRole(albumSelect)} WHERE a.id = @id AND ${MEMBER} GROUP BY a.id`).get({ id: +id, me: req.user.id });
+// Counting and dating every album checks each item's visibility (about 90 ms with 50k album
+// items), so the list is kept until the database changes.
+const albumListStmt = db.prepare(`${withRole(albumSelect)} WHERE ${MEMBER} GROUP BY a.id ORDER BY a.user_id = @me DESC, a.created_at DESC`);
 
 app.get('/api/albums', (req, res) => {
   // Yours first (newest first), then albums others shared with you.
-  res.json({ albums: db.prepare(`${withRole(albumSelect)} WHERE ${MEMBER} GROUP BY a.id ORDER BY a.user_id = @me DESC, a.created_at DESC`).all({ me: req.user.id }) });
+  res.json(memo(`albums:${req.user.id}`, () => ({ albums: albumListStmt.all({ me: req.user.id }) })));
 });
 // People you can share with (everyone else on this server).
 app.get('/api/people', (req, res) => {
@@ -779,15 +945,14 @@ app.post('/api/albums/:id/photos/remove', (req, res) => {
 
 // ---------- Frontend ----------
 const PUBLIC = path.join(__dirname, '..', 'public');
+const staticCacheControl = (file) => (/\.(m?js|css)$/.test(file) ? 'no-cache' : 'public, max-age=3600');
 // index.html points at app.js and app.css with ?v=<version>, so after an update every browser
 // loads the new code at once instead of mixing new HTML with a cached old script.
 const INDEX_HTML = fs.readFileSync(path.join(PUBLIC, 'index.html'), 'utf8')
   .replace('href="/app.css"', `href="/app.css?v=${VERSION}"`)
   .replace('src="/app.js"', `src="/app.js?v=${VERSION}"`);
-app.use(express.static(PUBLIC, {
-  index: false,
-  setHeaders: (res, file) => res.set('Cache-Control', /\.(js|css)$/.test(file) ? 'no-cache' : 'public, max-age=3600'),
-}));
+app.use(staticGzip(PUBLIC, staticCacheControl));
+app.use(express.static(PUBLIC, { index: false, setHeaders: (res, file) => res.set('Cache-Control', staticCacheControl(file)) }));
 app.get(/^\/(?!api|media).*/, (req, res) => res.set('Cache-Control', 'no-cache').type('html').send(INDEX_HTML));
 
 app.use((err, req, res, next) => {
@@ -802,6 +967,7 @@ purgeExpiredTrash();
 if (require.main === module) {
   const server = app.listen(PORT, () => console.log(`Picturd listening on http://0.0.0.0:${PORT} (data: ${DIRS.root}, drives under: ${drives.ROOTS.join(', ')})`));
   drives.startScheduler();
+  updater.start();
   setTimeout(() => dupes.runBackfill().catch((e) => console.error('Fingerprinting:', e.message)), 15000).unref();
   setInterval(auth.pruneSessions, 6 * 3600e3).unref();
   setInterval(purgeExpiredTrash, 3600e3).unref();

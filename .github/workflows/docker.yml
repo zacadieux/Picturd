@@ -76,3 +76,50 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # The built-in updater (src/updater.js) reads latest.json from the "server-latest" release to tell
+  # admins a new version is out. It's published only after the image is pushed, so "Update now" always
+  # finds the new image. Notes come from this version's section in CHANGELOG.md, or the commit title.
+  manifest:
+    needs: image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Write latest.json
+        run: |
+          node - <<'JS'
+          const fs = require('fs');
+          const { execSync } = require('child_process');
+          const version = require('./package.json').version;
+          let notes = '';
+          try {
+            const log = fs.readFileSync('CHANGELOG.md', 'utf8');
+            const m = log.match(new RegExp(`^## ${version.replace(/\./g, '\\.')}\\b[^\\n]*\\n([\\s\\S]*?)(?=^## |$(?![\\s\\S]))`, 'm'));
+            if (m) notes = m[1].trim();
+          } catch {}
+          if (!notes) {
+            // A merge commit's own title is "Merge pull request ...": use the PR's last commit title instead.
+            const parents = execSync('git log -1 --format=%P').toString().trim().split(' ');
+            notes = execSync(`git log -1 --format=%s ${parents.length > 1 ? 'HEAD^2' : 'HEAD'}`).toString().trim();
+          }
+          const manifest = {
+            version, build: +process.env.GITHUB_RUN_NUMBER, notes,
+            date: new Date().toISOString(), commit: process.env.GITHUB_SHA,
+            image: `ghcr.io/${process.env.GITHUB_REPOSITORY_OWNER.toLowerCase()}/picturd:${version}`,
+            url: `https://github.com/${process.env.GITHUB_REPOSITORY}/blob/main/CHANGELOG.md`,
+          };
+          fs.writeFileSync('latest.json', JSON.stringify(manifest, null, 1));
+          console.log(manifest);
+          JS
+      - name: Publish on the server-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view server-latest >/dev/null 2>&1 || \
+            gh release create server-latest --title "Picturd server: newest version" --notes "latest.json here tells running Picturd servers that a new version is out (Settings > Server). The image itself is ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/picturd." --latest=false
+          gh release upload server-latest latest.json --clobber

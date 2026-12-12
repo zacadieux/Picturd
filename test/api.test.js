@@ -273,6 +273,26 @@ test('download several items as a zip, and a whole album', async () => {
   assert.equal((await sam.req('GET', `/api/albums/${album.id}/zip`)).status, 404);
 });
 
+test('zip downloads have an exact size and report their progress', async () => {
+  const a = await makeJpeg('prog-a.jpg', { date: '2021:05:01 09:00:00', color: '#a3a' });
+  const b = await makeJpeg('prog-b.jpg', { date: '2021:05:02 09:00:00', color: '#3aa' });
+  const ids = (await zac.upload([a, b])).results.map((r) => r.photo.id);
+  const token = 'tok_abcdefgh123';
+  assert.equal((await zac.get(`/api/downloads/${token}`)).state, 'waiting');
+  const res = await zac.req('POST', '/api/photos/zip', new URLSearchParams({ ids: ids.join(','), progress: token }));
+  const buf = Buffer.from(await res.arrayBuffer());
+  assert.equal(+res.headers.get('content-length'), buf.length);
+  assert.equal(readZip(buf).length, 2);
+  const p = await zac.get(`/api/downloads/${token}`);
+  assert.equal(p.state, 'done'); assert.equal(p.total, buf.length); assert.equal(p.sent, buf.length); assert.equal(p.count, 2);
+  // Only the person downloading can see it.
+  assert.equal((await sam.get(`/api/downloads/${token}`)).state, 'waiting');
+  // GET (album and Android links) take the token in the query.
+  const g = await zac.req('GET', `/api/photos/zip?ids=${ids.join(',')}&progress=tok_second123`);
+  assert.equal(+g.headers.get('content-length'), (await g.arrayBuffer()).byteLength);
+  assert.equal((await zac.get('/api/downloads/tok_second123')).state, 'done');
+});
+
 test('shared albums: view only, then add; members leave; unsharing removes their items', async () => {
   const samId = (await zac.get('/api/people')).people.find((u) => u.username === 'sam').id;
   const a1 = await makeJpeg('share-1.jpg', { date: '2022:07:01 10:00:00', color: '#a63' });
@@ -288,7 +308,11 @@ test('shared albums: view only, then add; members leave; unsharing removes their
   assert.equal(r.body.share_count, 1);
   const listed = (await sam.get('/api/albums')).albums.find((a) => a.id === album.id);
   assert.equal(listed.role, 'viewer'); assert.equal(listed.owner_name, 'Zac'); assert.equal(listed.count, 2);
-  assert.equal((await sam.get(`/api/photos?album=${album.id}`)).photos.length, 2);
+  const inAlbum = (await sam.get(`/api/photos?album=${album.id}`)).photos;
+  assert.equal(inAlbum.length, 2);
+  // owner_id tells the page these are zac's, so sam isn't offered Delete or Edit date.
+  const zacId = (await zac.get('/api/me')).id;
+  assert.ok(inAlbum.every((p) => p.owner_id === zacId));
   assert.equal((await sam.req('GET', `/media/thumb/${ids[0]}`)).status, 200);
   assert.equal((await sam.req('GET', `/media/original/${ids[0]}`)).status, 200);
   assert.equal((await sam.get(`/api/photos/${ids[0]}`)).id, ids[0]);
@@ -383,6 +407,36 @@ test('deleting a user removes their library; admins cannot delete themselves', a
   assert.equal((await sam.json('GET', '/api/photos')).status, 401, 'their sessions are gone');
   assert.equal(fs.existsSync(path.join(process.env.DATA_DIR, 'originals', `u${samId}`)), false);
   assert.equal((await zac.get('/api/photos')).photos.length, zacCount, "other libraries are untouched");
+});
+
+test('timeline month counts follow edits (cached until the library changes)', async () => {
+  const before = await zac.get('/api/timeline');
+  assert.equal(before.total, (await zac.get('/api/photos?limit=500')).photos.length);
+  const p = (await zac.get('/api/photos?limit=1')).photos[0];
+  const month = p.taken_at.slice(0, 7);
+  assert.deepEqual(await zac.get('/api/timeline'), before, 'unchanged library, same answer');
+  await zac.json('PATCH', `/api/photos/${p.id}`, { taken_at: '1999-12-31T23:00' });
+  const after = await zac.get('/api/timeline');
+  assert.equal(after.months.find((m) => m.month === '1999-12')?.count, 1, 'moved item shows in its new month');
+  assert.equal(after.months.find((m) => m.month === month)?.count || 0, (before.months.find((m) => m.month === month)?.count || 0) - 1);
+  await zac.json('PATCH', `/api/photos/${p.id}`, { taken_at: p.taken_at.slice(0, 16) });
+});
+
+test('JSON and the app files are sent gzipped; the app files revalidate with an ETag', async () => {
+  const r = await zac.req('GET', '/api/photos?limit=50');
+  assert.equal(r.headers.get('content-encoding'), 'gzip');
+  assert.ok((await r.json()).photos.length > 0, 'still readable JSON');
+  const small = await zac.req('GET', '/api/auth/state');
+  assert.equal(small.headers.get('content-encoding'), null, 'tiny bodies are not worth compressing');
+  const js = await fetch(`${base}/app.js`, { headers: { 'accept-encoding': 'gzip' } });
+  assert.equal(js.headers.get('content-encoding'), 'gzip');
+  assert.equal(js.headers.get('cache-control'), 'no-cache');
+  assert.ok((await js.text()).includes('function'), 'decodes to the script');
+  const again = await fetch(`${base}/app.js`, { headers: { 'accept-encoding': 'gzip', 'if-none-match': js.headers.get('etag') } });
+  assert.equal(again.status, 304);
+  const plain = await fetch(`${base}/app.js`, { headers: { 'accept-encoding': 'identity' } });
+  assert.equal(plain.headers.get('content-encoding'), null, 'clients without gzip get the plain file');
+  assert.equal((await zac.req('GET', `/media/thumb/${(await zac.get('/api/photos?limit=1')).photos[0].id}`)).headers.get('content-encoding'), null, 'images are left alone');
 });
 
 test('logout ends the session; SPA fallback serves index.html', async () => {

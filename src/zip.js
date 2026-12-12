@@ -27,23 +27,57 @@ function write(out, buf) {
 }
 
 /**
- * entries: [{ name, file, date }]. Missing or unreadable files are skipped and listed
- * in a "Not included.txt" at the end. Resolves with { count, skipped }.
+ * Looks at every file first: which can be read, and how big each is. Stored entries
+ * mean the archive's exact size is known before a byte is sent, so the response can
+ * carry a Content-Length and every browser and download manager shows real progress.
+ * entries: [{ name, file, date }]. Missing or unreadable files are listed in a
+ * "Not included.txt" at the end.
  */
-async function streamZip(out, entries) {
+async function planZip(entries) {
+  const items = [], skipped = [];
+  const used = new Set();
+  const unique = (name) => {
+    const dot = name.lastIndexOf('.');
+    const stem = dot > 0 ? name.slice(0, dot) : name, ext = dot > 0 ? name.slice(dot) : '';
+    let n = name;
+    for (let i = 2; used.has(n.toLowerCase()); i++) n = `${stem} (${i})${ext}`;
+    used.add(n.toLowerCase());
+    return n;
+  };
+  for (const e of entries) {
+    let st;
+    try { await fs.promises.access(e.file, fs.constants.R_OK); st = await fs.promises.stat(e.file); } catch { skipped.push(e.name); continue; }
+    if (!st.isFile()) { skipped.push(e.name); continue; }
+    items.push({ name: unique(e.name), date: e.date, file: e.file, size: st.size });
+  }
+  if (skipped.length) {
+    const text = `These items could not be read (is their drive mounted?) and are not in this zip:\r\n\r\n${skipped.join('\r\n')}\r\n`;
+    const buf = Buffer.from(text, 'utf8');
+    items.push({ name: unique('Not included.txt'), date: new Date(), data: buf, size: buf.length });
+  }
+  const plan = { items, skipped, count: items.length - (skipped.length ? 1 : 0), size: 0 };
+  plan.size = await build(plan, null);
+  return plan;
+}
+
+/** Streams a planned zip to out; onBytes(sent) follows along. Resolves with the bytes written. */
+function streamZip(out, plan, onBytes) { return build(plan, out, onBytes); }
+
+// Writes the archive, or with no out, only counts its bytes (the same code, so the
+// count can't drift from what's sent).
+async function build(plan, out, onBytes) {
   let offset = 0;
   const central = [];
-  const skipped = [];
-  const put = async (buf) => { await write(out, buf); offset += buf.length; };
+  const put = async (buf) => { if (out) await write(out, buf); offset += buf.length; if (out && onBytes) onBytes(offset); };
 
-  const addEntry = async (name, date, source, knownSize) => {
-    const nameBuf = Buffer.from(name, 'utf8');
-    const { time, date: day } = dosTime(date);
+  for (const it of plan.items) {
+    const nameBuf = Buffer.from(it.name, 'utf8');
+    const { time, date: day } = dosTime(it.date);
     const start = offset;
     // Local header: sizes and CRC follow in a data descriptor (flag bit 3); bit 11 = UTF-8 names.
     // Only entries that could pass 4 GB, or start past it, get the ZIP64 form; the plain
     // form is what every unzip tool handles best.
-    const z64 = knownSize >= MAX32 - 1024 || start >= MAX32;
+    const z64 = it.size >= MAX32 - 1024 || start >= MAX32;
     const local = Buffer.alloc(30 + nameBuf.length + (z64 ? 20 : 0));
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(z64 ? 45 : 20, 4); local.writeUInt16LE(0x0808, 6); local.writeUInt16LE(0, 8);
@@ -55,37 +89,21 @@ async function streamZip(out, entries) {
     await put(local);
 
     let crc = 0, size = 0;
-    for await (const chunk of source) { crc = crc32(chunk, crc); size += chunk.length; await put(chunk); }
+    if (!out) { size = it.size; offset += size; }
+    else {
+      // Exactly the planned bytes: the Content-Length was promised. A file that shrank
+      // since can't be patched up, so the download is cut off instead of corrupted.
+      const source = it.data ? [it.data] : it.size ? fs.createReadStream(it.file, { highWaterMark: 1 << 20, end: it.size - 1 }) : [];
+      for await (const chunk of source) { crc = crc32(chunk, crc); size += chunk.length; await put(chunk); }
+      if (size !== it.size) throw new Error(`${it.name} changed while zipping`);
+    }
 
-    if (!z64 && size >= MAX32) throw new Error(`${name} grew past 4 GB while zipping`);
     const desc = Buffer.alloc(z64 ? 24 : 16);
     desc.writeUInt32LE(0x08074b50, 0); desc.writeUInt32LE(crc >>> 0, 4);
     if (z64) { desc.writeBigUInt64LE(BigInt(size), 8); desc.writeBigUInt64LE(BigInt(size), 16); }
     else { desc.writeUInt32LE(size, 8); desc.writeUInt32LE(size, 12); }
     await put(desc);
     central.push({ nameBuf, time, day, crc: crc >>> 0, size, start });
-  };
-
-  const used = new Set();
-  const unique = (name) => {
-    const dot = name.lastIndexOf('.');
-    const stem = dot > 0 ? name.slice(0, dot) : name, ext = dot > 0 ? name.slice(dot) : '';
-    let n = name;
-    for (let i = 2; used.has(n.toLowerCase()); i++) n = `${stem} (${i})${ext}`;
-    used.add(n.toLowerCase());
-    return n;
-  };
-
-  for (const e of entries) {
-    let st;
-    try { await fs.promises.access(e.file, fs.constants.R_OK); st = await fs.promises.stat(e.file); } catch { skipped.push(e.name); continue; }
-    // A file that fails part-way can't be taken back out of a stream: the download is cut off.
-    await addEntry(unique(e.name), e.date, fs.createReadStream(e.file, { highWaterMark: 1 << 20 }), st.size);
-  }
-  if (skipped.length) {
-    const text = `These items could not be read (is their drive mounted?) and are not in this zip:\r\n\r\n${skipped.join('\r\n')}\r\n`;
-    const buf = Buffer.from(text, 'utf8');
-    await addEntry(unique('Not included.txt'), new Date(), [buf], buf.length);
   }
 
   // Central directory.
@@ -126,7 +144,7 @@ async function streamZip(out, entries) {
   end.writeUInt16LE(Math.min(central.length, 0xffff), 8); end.writeUInt16LE(Math.min(central.length, 0xffff), 10);
   end.writeUInt32LE(need64 ? MAX32 : cdSize, 12); end.writeUInt32LE(need64 ? MAX32 : cdStart, 16);
   await put(end);
-  return { count: central.length - (skipped.length ? 1 : 0), skipped };
+  return offset;
 }
 
-module.exports = { streamZip };
+module.exports = { planZip, streamZip };
