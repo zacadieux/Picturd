@@ -4,6 +4,10 @@ Picturd's built-in updater shows the section for the new version to admins in Se
 so keep each entry short and written for the person running the server. Add a `## <version>`
 section when you bump the version in package.json.
 
+## 0.15.2
+
+- Android app: opens on the timeline instead of the phone backup settings. Backup setup is offered once right after signing in, and is always under Phone backup in the menu.
+
 ## 0.15.1
 
 - Faster timeline on big libraries: each page of photos loads in a few ms instead of about 80 ms at 100k items. The Videos page and searches with a year ("2019", "june 2019") are quicker too.
