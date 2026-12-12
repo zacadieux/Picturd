@@ -53,41 +53,64 @@ async function runBackfill() {
 // ---------- Grouping ----------
 // rows: { id, qhash, phash, media_type, ... }. Returns arrays of rows that are duplicates.
 function groupDuplicates(rows, maxBits = SIMILAR_BITS) {
-  const parent = new Map(rows.map((r) => [r.id, r.id]));
-  const find = (x) => { while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x))); x = parent.get(x); } return x; };
-  const join = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) parent.set(ra, rb); };
+  // Works on row positions with typed arrays and number keys: at 100k items the version with a
+  // Map per id, string bucket keys and a group array for every item took about a second.
+  const n = rows.length, parent = new Int32Array(n);
+  for (let i = 0; i < n; i++) parent[i] = i;
+  const find = (x) => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
+  const join = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[ra] = rb; };
 
   // Same file.
   const byQ = new Map();
-  for (const r of rows) if (r.qhash) { if (byQ.has(r.qhash)) join(byQ.get(r.qhash), r.id); else byQ.set(r.qhash, r.id); }
+  for (let i = 0; i < n; i++) { const q = rows[i].qhash; if (q) { const j = byQ.get(q); if (j === undefined) byQ.set(q, i); else join(j, i); } }
 
   // Looks the same. Two hashes within a few bits must agree exactly on at least one of four
   // 16-bit bands, so only items sharing a band are compared.
   if (maxBits >= 0) {
-    const usable = rows.filter((r) => r.phash && flatness(r.phash));
+    const usable = [], hi = [], lo = [];
+    for (let i = 0; i < n; i++) {
+      const h = rows[i].phash;
+      if (!h || h.length !== 16) continue;
+      const a = parseInt(h.slice(0, 8), 16), b = parseInt(h.slice(8), 16), set = popcount(a) + popcount(b);
+      // Plain images (all black, a clear sky) hash to nearly all 0s or 1s and would match each other.
+      if (set >= 6 && set <= 58) { usable.push(i); hi.push(a); lo.push(b); }
+    }
+    const m = usable.length, bits = (a, b) => popcount(hi[a] ^ hi[b]) + popcount(lo[a] ^ lo[b]);
+    // Per band, sort (band value, kind, position) as one number; equal keys then sit side by side.
+    const keys = new Float64Array(m);
     for (let band = 0; band < 4; band++) {
-      const buckets = new Map();
-      for (const r of usable) {
-        const key = `${r.media_type}:${r.phash.slice(band * 4, band * 4 + 4)}`;
-        if (!buckets.has(key)) buckets.set(key, []);
-        buckets.get(key).push(r);
+      const shift = band % 2 ? 0 : 16;
+      for (let k = 0; k < m; k++) {
+        const word = band < 2 ? hi[k] : lo[k];
+        keys[k] = ((((word >>> shift) & 0xffff) * 2 + (rows[usable[k]].media_type === 'video' ? 1 : 0)) * 2 ** 22) + k;
       }
-      for (const list of buckets.values()) {
-        if (list.length < 2 || list.length > 400) continue; // a huge bucket means a degenerate hash
-        for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
-          if (find(list[i].id) !== find(list[j].id) && distance(list[i].phash, list[j].phash) <= maxBits) join(list[i].id, list[j].id);
+      keys.sort();
+      for (let s = 0; s < m;) {
+        const key = Math.floor(keys[s] / 2 ** 22);
+        let e = s + 1; while (e < m && Math.floor(keys[e] / 2 ** 22) === key) e++;
+        if (e - s >= 2 && e - s <= 400) { // a huge bucket means a degenerate hash
+          for (let i = s; i < e; i++) for (let j = i + 1; j < e; j++) {
+            const ki = keys[i] % 2 ** 22, kj = keys[j] % 2 ** 22, a = usable[ki], b = usable[kj];
+            if (find(a) !== find(b) && bits(ki, kj) <= maxBits) join(a, b);
+          }
         }
+        s = e;
       }
     }
   }
+  // Only items joined to something end up in a group.
+  const size = new Int32Array(n);
+  for (let i = 0; i < n; i++) size[find(i)]++;
   const groups = new Map();
-  for (const r of rows) { const g = find(r.id); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(r); }
-  return [...groups.values()].filter((g) => g.length > 1);
+  for (let i = 0; i < n; i++) {
+    const r = find(i); if (size[r] < 2) continue;
+    const g = groups.get(r); if (g) g.push(rows[i]); else groups.set(r, [rows[i]]);
+  }
+  return [...groups.values()];
 }
-// Plain images (all black, a clear sky) hash to nearly all 0s or 1s and would match each other.
-function flatness(h) {
-  let n = 0; for (const c of h) n += [0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4][parseInt(c, 16)];
-  return n >= 6 && n <= 58;
+function popcount(x) {
+  x -= (x >>> 1) & 0x55555555; x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
+  return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
 }
 
 // Which copy to keep: the most pixels, then the biggest file, then one on a drive (those can't

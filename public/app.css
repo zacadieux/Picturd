@@ -124,8 +124,12 @@ body.has-scrubber #view { padding-right: 64px; }
 .month-h small { font-weight: 500; font-size: 13px; color: var(--muted); margin-left: 8px; }
 .month-days { display: flex; flex-wrap: wrap; column-gap: 16px; }
 /* Months scrolled far out of view skip layout and paint; after a long scroll the page holds
-   thousands of tiles. "auto" remembers each month's real height once it has been shown. */
-.month-days { content-visibility: auto; contain-intrinsic-size: auto 640px; }
+   thousands of tiles. "auto" remembers each month's real height once it has been shown.
+   Only where the browser keeps the view steady when a month above draws (scroll anchoring):
+   Safari has none, and the page would shift when scrolling back up after a scrubber jump. */
+@supports (overflow-anchor: auto) {
+  .month-days { content-visibility: auto; contain-intrinsic-size: auto 640px; }
+}
 .day-group { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .day-h { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--muted); margin: 10px 0 8px; font-weight: 550; height: 22px; }
 .day-h .daysel { width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--muted); background: transparent; cursor: pointer; padding: 0; display: none; place-items: center; }

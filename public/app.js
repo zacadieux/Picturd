@@ -1620,6 +1620,8 @@ function go(q, from, to) {
   const qs = new URLSearchParams(); if (q) qs.set('q', q); if (from) qs.set('from', from); if (to) qs.set('to', to);
   location.hash = qs.toString() ? `#/search?${qs}` : '#/';
 }
+// Phones: the long example placeholder gets cut mid-word, so keep it short there.
+if (matchMedia('(max-width: 760px)').matches) $('#searchInput').placeholder = 'Search dates, names, videos';
 $('#searchForm').onsubmit = (e) => { e.preventDefault(); $('#searchInput').blur(); go($('#searchInput').value.trim(), $('#fromDate').value, $('#toDate').value); };
 $('#searchInput').addEventListener('search', () => { if (!$('#searchInput').value && parseHash().query.q) go('', $('#fromDate').value, $('#toDate').value); });
 $('#dateFilterBtn').onclick = () => { $('#datePop').hidden = !$('#datePop').hidden; };
