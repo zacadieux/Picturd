@@ -4,6 +4,10 @@ Picturd's built-in updater shows the section for the new version to admins in Se
 so keep each entry short and written for the person running the server. Add a `## <version>`
 section when you bump the version in package.json.
 
+## 0.15.4
+
+- Android app: the sign-in screen starts with photos.cadicloud.com filled in. Another server can still be typed in.
+
 ## 0.15.3
 
 - Duplicates page opens much faster on big libraries, and instantly when nothing has changed.

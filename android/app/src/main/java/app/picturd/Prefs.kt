@@ -8,8 +8,9 @@ import org.json.JSONObject
 class Prefs(context: Context) {
     private val p: SharedPreferences = context.getSharedPreferences("picturd", Context.MODE_PRIVATE)
 
+    /** The Picturd server. Starts as Zac's server; the sign-in screen can change it. */
     var server: String
-        get() = p.getString("server", "") ?: ""
+        get() = p.getString("server", null) ?: DEFAULT_SERVER
         set(v) = p.edit().putString("server", v).apply()
     var token: String
         get() = p.getString("token", "") ?: ""
@@ -84,5 +85,9 @@ class Prefs(context: Context) {
 
     fun signOut() {
         p.edit().remove("token").putBoolean("backup_on", false).apply()
+    }
+
+    companion object {
+        const val DEFAULT_SERVER = "https://photos.cadicloud.com"
     }
 }
