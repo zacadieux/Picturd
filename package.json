@@ -1,6 +1,6 @@
 {
   "name": "picturd",
-  "version": "0.15.3",
+  "version": "0.15.4",
   "description": "A small self-hosted photo and video gallery",
   "main": "src/server.js",
   "scripts": {
