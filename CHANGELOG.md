@@ -4,6 +4,10 @@ Picturd's built-in updater shows the section for the new version to admins in Se
 so keep each entry short and written for the person running the server. Add a `## <version>`
 section when you bump the version in package.json.
 
+## 0.15.6
+
+- Android app: always opens on the timeline. It no longer opens backup setup after you sign in, and opening the app from the home screen no longer brings back Phone backup if it was left open. Backup is under Phone backup in the menu.
+
 ## 0.15.5
 
 - Going Back to the timeline (or an album, favorites or search) puts you where you were, instead of at the top.
