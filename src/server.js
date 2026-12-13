@@ -895,7 +895,7 @@ app.post('/api/albums/:id/leave', (req, res) => {
   res.json({ ok: true });
 });
 app.get('/api/albums/:id', (req, res) => {
-  const a = getAlbum(req, req.params.id);
+  const a = memo(`album:${req.user.id}:${+req.params.id}`, () => getAlbum(req, req.params.id) || null);
   if (!a) return res.status(404).json({ error: 'Not found' });
   res.json(a);
 });

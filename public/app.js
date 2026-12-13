@@ -241,6 +241,7 @@ function parseHash() {
 window.addEventListener('hashchange', () => state.user && route());
 
 async function route() {
+  state.place = history.state?.place || null;
   closeViewer(true);
   clearSelection();
   document.body.classList.remove('nav-open');
@@ -285,7 +286,8 @@ async function renderMediaView(params, opts = {}) {
   view.innerHTML = `${head}<div id="groups"><div class="skeleton">${'<i style="width:calc(var(--tile-h)*1.4)"></i><i style="width:calc(var(--tile-h)*.8)"></i><i style="width:var(--tile-h)"></i>'.repeat(3)}</div></div>
     <div class="loading" id="loadingMsg" hidden>Loading…</div><div class="sentinel" id="sentinel"></div>`;
   const timeline = opts.timeline ? api(`/api/timeline${params.source ? `?source=${params.source}` : ''}`).catch(() => null) : null;
-  await loadMore(token);
+  const place = state.place; state.place = null;
+  await loadMore(token, place ? Math.min(2000, Math.max(240, place.n)) : 240);
   if (token !== state.route) return;
   $('.skeleton')?.remove();
   if (!state.photos.length) {
@@ -304,6 +306,8 @@ async function renderMediaView(params, opts = {}) {
       if (t.months.length > 1) renderScrubber(t.months);
     }
   }
+  // Last: the scrubber narrows the page, which reflows the grid.
+  if (place && token === state.route) await restorePlace(place, token);
 }
 
 let observer;
@@ -446,11 +450,39 @@ $('#scrubber').addEventListener('click', async (e) => {
   // Months out of view only have an estimated height until they're drawn (content-visibility), so
   // a long jump lands, lets the months around it draw, and corrects until the heading holds still.
   if (Math.abs(off()) < innerHeight * 2) return window.scrollTo({ top: scrollY + off(), behavior: 'smooth' });
+  await settle(off, token);
+});
+// Scroll until off() is 0 and stays there: months out of view only have an estimated height until
+// they're drawn (content-visibility), so the target can move as the months around it draw.
+async function settle(off, token) {
   for (let i = 0, still = 0; i < 30 && still < 4 && token === state.route; i++) {
     if (Math.abs(off()) > 1) { window.scrollTo({ top: scrollY + off(), behavior: 'instant' }); still = 0; } else still++;
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   }
-});
+}
+
+// ---------- Keeping your place ----------
+// While you scroll a photo list, its history entry remembers the item at the top of the screen.
+// Going Back to it (from an album, settings, search...) reloads that far and puts it back in place.
+let placeTimer;
+window.addEventListener('scroll', () => {
+  clearTimeout(placeTimer);
+  placeTimer = setTimeout(() => {
+    if (!$('#groups') || !viewer.hidden || state.restoring || history.state?.viewer) return;
+    const top = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--top'));
+    const r = view.getBoundingClientRect();
+    const tile = document.elementFromPoint(r.left + 40, top + 40)?.closest('.tile')
+      || [...view.getElementsByClassName('tile')].find((t) => t.getBoundingClientRect().bottom > top);
+    const place = tile && scrollY > 0 ? { id: +tile.dataset.id, off: tile.getBoundingClientRect().top, n: state.photos.length } : null;
+    history.replaceState(place ? { place } : null, '');
+  }, 200);
+}, { passive: true });
+async function restorePlace(place, token) {
+  const tile = view.querySelector(`.tile[data-id="${place.id}"]`);
+  if (!tile) return;
+  state.restoring = true;
+  try { await settle(() => tile.getBoundingClientRect().top - place.off, token); } finally { state.restoring = false; }
+}
 let scrollRaf;
 window.addEventListener('scroll', () => { cancelAnimationFrame(scrollRaf); scrollRaf = requestAnimationFrame(updateScrubberCurrent); }, { passive: true });
 function updateScrubberCurrent() {

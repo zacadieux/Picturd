@@ -4,6 +4,12 @@ Picturd's built-in updater shows the section for the new version to admins in Se
 so keep each entry short and written for the person running the server. Add a `## <version>`
 section when you bump the version in package.json.
 
+## 0.15.5
+
+- Going Back to the timeline (or an album, favorites or search) puts you where you were, instead of at the top.
+- Uploads and drive scans make thumbnails faster: each photo is now decoded once instead of twice.
+- Album pages open faster on big albums.
+
 ## 0.15.4
 
 - Android app: the sign-in screen starts with photos.cadicloud.com filled in. Another server can still be typed in.
