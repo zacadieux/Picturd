@@ -34,11 +34,6 @@ import kotlinx.coroutines.withContext
  * The page shows a "Phone backup" menu item that opens the native backup screen.
  */
 class MainActivity : AppCompatActivity() {
-    companion object {
-        /** Set by LoginActivity: offer backup setup once, right after signing in. */
-        const val EXTRA_OFFER_BACKUP = "offer_backup"
-    }
-
     private lateinit var prefs: Prefs
     private lateinit var web: WebView
     private lateinit var root: FrameLayout
@@ -137,12 +132,6 @@ class MainActivity : AppCompatActivity() {
                     .setPositiveButton("Download") { _, _ -> AppUpdater.openLink(this@MainActivity, AppUpdater.APK_URL) }
                     .setNegativeButton("Close", null).show()
             }
-        }
-        // The app opens on the timeline. Backup setup is offered once, right after signing in,
-        // if it isn't set up yet; after that it's under Phone backup in the menu.
-        if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_OFFER_BACKUP, false) && !prefs.configured) {
-            intent.removeExtra(EXTRA_OFFER_BACKUP)
-            startActivity(Intent(this, BackupActivity::class.java))
         }
     }
 

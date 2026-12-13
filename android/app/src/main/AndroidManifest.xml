@@ -34,7 +34,10 @@
             android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:launchMode="singleTask"
+            android:clearTaskOnLaunch="true"
             android:theme="@style/Theme.Picturd.Web">
+            <!-- clearTaskOnLaunch: opening Picturd from the home screen always lands on the timeline,
+                 even if Phone backup was left open on top of it. -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
