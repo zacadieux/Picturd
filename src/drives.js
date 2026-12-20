@@ -168,7 +168,7 @@ async function scanSource(id, p) {
   gone.forEach(removePhotoFiles);
   p.removed += gone.length;
   if (unreadable.length) { p.errors += unreadable.length; p.lastError = `could not open folder ${unreadable[0] || '(drive root)'}`; }
-  const parts = [`${p.found} items`, p.added && `${p.added} new`, p.updated && `${p.updated} updated`, p.removed && `${p.removed} removed`, p.errors && `${p.errors} failed`, skipped.heic && `${skipped.heic} HEIC skipped (not supported yet)`].filter(Boolean);
+  const parts = [`${p.found} items`, p.added && `${p.added} new`, p.updated && `${p.updated} updated`, p.removed && `${p.removed} removed`, p.errors && `${p.errors} failed`, skipped.heic && `${skipped.heic} HEIC skipped (needs libheif)`].filter(Boolean);
   finish(`${p.errors ? 'warning' : 'ok'}: ${parts.join(', ')}${p.lastError ? ` (last error: ${p.lastError})` : ''}`);
 }
 

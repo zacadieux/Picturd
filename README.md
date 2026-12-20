@@ -28,7 +28,7 @@ A small, self-hosted photo and video gallery for a household or a group of frien
 - **Keyboard shortcuts**: `/` search, `u` upload, `← →` navigate, `Space` play or pause, `i` info, `f` favorite, `?` show all.
 - Works on phones.
 
-Supported photo formats: JPEG, PNG, WebP, GIF, TIFF, AVIF. HEIC is not supported yet (see Roadmap).
+Supported photo formats: JPEG, PNG, WebP, GIF, TIFF, AVIF, and HEIC/HEIF (iPhone photos; decoded with libheif, which the Docker image includes. Outside Docker, install `libheif-examples` for `heif-dec` or `heif-convert`).
 
 ## Deploy with Portainer
 
@@ -159,7 +159,7 @@ All endpoints except `/api/auth/*` and `/healthz` need a signed-in session, and 
 
 ## Roadmap ideas
 
-- HEIC/HEIF and RAW support (needs libheif / libraw in the image)
+- RAW support (needs libraw in the image)
 - Transcoding videos the browser can't play natively
 - Map view from GPS data
 - Shared albums between users, and public share links

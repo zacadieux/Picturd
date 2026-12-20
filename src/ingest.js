@@ -6,6 +6,7 @@ const sharp = require('sharp');
 const exifr = require('exifr');
 const { db, DIRS } = require('./db');
 const { quickHash, lookHash } = require('./fingerprint');
+const { isHeic, heicSupported, decodeHeic } = require('./heic');
 
 const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.tif', '.tiff', '.avif']);
 const VIDEO_EXT = new Set(['.mp4', '.m4v', '.mov', '.webm', '.mkv', '.avi', '.3gp', '.mpg', '.mpeg']);
@@ -17,6 +18,7 @@ const FFPROBE = process.env.FFPROBE_PATH || 'ffprobe';
 
 const mediaType = (name) => {
   const ext = path.extname(name).toLowerCase();
+  if (isHeic(name)) return heicSupported() ? 'image' : null;
   return IMAGE_EXT.has(ext) ? 'image' : VIDEO_EXT.has(ext) ? 'video' : null;
 };
 const isSupported = (name) => mediaType(name) !== null;
@@ -110,13 +112,18 @@ function derivativePath(kind, storedName) {
   return path.join(kind === 'thumb' ? DIRS.thumbs : DIRS.previews, storedName.replace(/\.[^./]+$/, '') + '.webp');
 }
 
-async function writeDerivatives(input, storedName) {
+// HEIC pixels decoded by readMedia, kept for buildDerivatives so the file is decoded only once.
+const decodedHeic = new WeakMap();
+
+async function writeDerivatives(input, storedName, { upright = false } = {}) {
   const thumb = derivativePath('thumb', storedName), preview = derivativePath('preview', storedName);
   fs.mkdirSync(path.dirname(thumb), { recursive: true });
   fs.mkdirSync(path.dirname(preview), { recursive: true });
   // Decode the original once, down to preview size, and make both files from those pixels. It used
   // to be decoded twice, which also meant reading it twice from a drive (about 25% slower).
-  const { data, info } = await sharp(input, { failOn: 'none', animated: false }).rotate()
+  // upright: already turned the right way (decoded HEIC), so don't apply the EXIF orientation again.
+  const img = sharp(input, { failOn: 'none', animated: false });
+  const { data, info } = await (upright ? img : img.rotate())
     .resize(PREVIEW_SIZE, PREVIEW_SIZE, { fit: 'inside', withoutEnlargement: true })
     .raw({ depth: 'uchar' }).toBuffer({ resolveWithObject: true });
   const raw = { raw: { width: info.width, height: info.height, channels: info.channels } };
@@ -139,15 +146,16 @@ async function readMedia(srcPath, originalName, fileDate) {
   const ext = path.extname(originalName).toLowerCase();
   const fileTime = toNaiveIso(fileDate);
   if (type === 'image') {
-    const meta = await sharp(srcPath, { failOn: 'none' }).metadata();
+    const heic = isHeic(originalName) ? await decodeHeic(srcPath) : null;
+    const meta = await sharp(heic || srcPath, { failOn: 'none' }).metadata();
     const exif = await readExif(srcPath);
-    const rotated = meta.orientation && meta.orientation >= 5;
+    const rotated = !heic && meta.orientation && meta.orientation >= 5;
     const exifDate = exif.DateTimeOriginal || exif.CreateDate;
     const hasExifDate = exifDate instanceof Date && !isNaN(exifDate);
     const camera = [exif.Make, exif.Model].filter(Boolean).join(' ').trim() || null;
-    return {
+    const row = {
       media_type: 'image',
-      mime: ext === '.avif' ? 'image/avif' : meta.format === 'jpeg' || meta.format === 'jpg' ? 'image/jpeg' : `image/${meta.format}`,
+      mime: heic ? 'image/heic' : ext === '.avif' ? 'image/avif' : meta.format === 'jpeg' || meta.format === 'jpg' ? 'image/jpeg' : `image/${meta.format}`,
       width: rotated ? meta.height : meta.width,
       height: rotated ? meta.width : meta.height,
       duration: null, video_codec: null,
@@ -162,6 +170,8 @@ async function readMedia(srcPath, originalName, fileDate) {
       latitude: typeof exif.latitude === 'number' ? exif.latitude : null,
       longitude: typeof exif.longitude === 'number' ? exif.longitude : null,
     };
+    if (heic) decodedHeic.set(row, heic);
+    return row;
   }
   const v = await probeVideo(srcPath);
   return {
@@ -183,7 +193,10 @@ async function fingerprints(file, storedName) {
 }
 
 async function buildDerivatives(srcPath, row, storedName) {
-  if (row.media_type === 'image') return writeDerivatives(srcPath, storedName);
+  if (row.media_type === 'image') {
+    const heic = decodedHeic.get(row);
+    return heic ? writeDerivatives(heic, storedName, { upright: true }) : writeDerivatives(srcPath, storedName);
+  }
   const at = row.duration > 2 ? Math.min(1, row.duration / 10) : 0;
   return writeDerivatives(await videoFrame(srcPath, at).catch(() => videoFrame(srcPath, 0)), storedName);
 }
@@ -295,8 +308,8 @@ function moveInto(srcPath, dest, mtime) {
  */
 async function ingestToDrive(srcPath, originalName, { source, username, mtime, keepUnsupported = false } = {}) {
   const name = safeName(originalName);
-  if (!mediaType(name)) {
-    if (!keepUnsupported) { fs.rmSync(srcPath, { force: true }); return { status: 'unsupported', name: originalName }; }
+  // Kept on the drive as a plain backup, not shown in Picturd.
+  const saveOnly = async () => {
     try {
       const month = new Date(mtime || Date.now()).toISOString().slice(0, 7);
       const { rel, same } = await pickDriveName(srcPath, source, path.join(DRIVE_UPLOAD_DIR, safeName(username), month), name);
@@ -307,10 +320,19 @@ async function ingestToDrive(srcPath, originalName, { source, username, mtime, k
       fs.rmSync(srcPath, { force: true });
       return { status: 'error', name: originalName, error: e.message };
     }
+  };
+  if (!mediaType(name)) {
+    if (!keepUnsupported) { fs.rmSync(srcPath, { force: true }); return { status: 'unsupported', name: originalName }; }
+    return saveOnly();
   }
   try {
     const date = mtime ? new Date(mtime) : new Date();
-    const row = await readMedia(srcPath, name, date);
+    let row;
+    try { row = await readMedia(srcPath, name, date); } catch (e) {
+      // A backup never loses a file because Picturd can't read it (say, a HEIC it can't decode).
+      if (keepUnsupported) return saveOnly();
+      throw e;
+    }
     const dir = path.join(DRIVE_UPLOAD_DIR, safeName(username), row.taken_at.slice(0, 7));
     const { rel, same } = await pickDriveName(srcPath, source, dir, name);
     if (same) {

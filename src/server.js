@@ -902,17 +902,19 @@ app.get('/api/albums/:id', (req, res) => {
 app.post('/api/albums', (req, res) => {
   const name = String(req.body.name || '').trim();
   if (!name) return res.status(400).json({ error: 'Name required' });
-  const info = db.prepare('INSERT INTO albums (user_id, name, description) VALUES (?, ?, ?)').run(req.user.id, name.slice(0, 200), req.body.description || null);
+  const info = db.prepare('INSERT INTO albums (user_id, name, description) VALUES (?, ?, ?)').run(req.user.id, name.slice(0, 200), cleanDescription(req.body.description));
   const add = db.prepare('INSERT OR IGNORE INTO album_photos (album_id, photo_id) VALUES (?, ?)');
   const ids = visibleIds(req, req.body.photoIds);
   db.transaction(() => ids.forEach((id) => add.run(info.lastInsertRowid, id)))();
   res.json(getAlbum(req, info.lastInsertRowid));
 });
+// A few lines about the album, shown under its name. Blank lines past one are dropped.
+const cleanDescription = (d) => (typeof d === 'string' ? d.replace(/\r\n?/g, '\n').replace(/[\x00-\x09\x0b-\x1f]/g, '').replace(/\n{3,}/g, '\n\n').trim().slice(0, 2000) : '') || null;
 app.patch('/api/albums/:id', (req, res) => {
   const a = ownAlbum(req, req.params.id);
   if (!a) return res.status(404).json({ error: 'Not found' });
   if (typeof req.body.name === 'string' && req.body.name.trim()) db.prepare('UPDATE albums SET name = ? WHERE id = ?').run(req.body.name.trim().slice(0, 200), a.id);
-  if ('description' in req.body) db.prepare('UPDATE albums SET description = ? WHERE id = ?').run(req.body.description || null, a.id);
+  if ('description' in req.body) db.prepare('UPDATE albums SET description = ? WHERE id = ?').run(cleanDescription(req.body.description), a.id);
   if ('cover_photo_id' in req.body) {
     const cover = req.body.cover_photo_id ? visibleIds(req, [req.body.cover_photo_id])[0] || null : null;
     db.prepare('UPDATE albums SET cover_photo_id = ? WHERE id = ?').run(cover, a.id);

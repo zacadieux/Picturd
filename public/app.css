@@ -48,8 +48,9 @@ button { font: inherit; color: inherit; }
 .spacer { flex: 1; }
 .row { display: flex; gap: 8px; justify-content: flex-end; align-items: center; }
 .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; font-size: 14px; font-weight: 500; }
-.field input, .field select { font: inherit; font-weight: 400; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
-.field input:focus, .field select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.field input, .field select, .field textarea { font: inherit; font-weight: 400; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+.field input:focus, .field select:focus, .field textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.field textarea { resize: vertical; min-height: 88px; line-height: 1.45; }
 .check-field { display: flex; align-items: center; gap: 10px; font-size: 14px; margin-bottom: 14px; }
 .form-error { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); padding: 9px 12px; border-radius: 8px; font-size: 14px; margin-bottom: 14px; }
 .avatar { width: 34px; height: 34px; border-radius: 50%; display: inline-grid; place-items: center; color: #fff; font-weight: 700; font-size: 14px; flex: none; text-transform: uppercase; }
@@ -119,10 +120,17 @@ body.has-scrubber #view { padding-right: 64px; }
 .page-head { display: flex; align-items: flex-end; gap: 14px; margin: 22px 0 6px; flex-wrap: wrap; }
 .page-head h1 { font-size: 28px; margin: 0; letter-spacing: -.025em; }
 .page-head .sub { color: var(--muted); font-size: 14px; padding-bottom: 4px; }
+.album-desc { flex-basis: 100%; order: 3; margin: 2px 0 0; max-width: 72ch; color: var(--ink); opacity: .85; white-space: pre-line; font-size: 14.5px; line-height: 1.5; }
+.album-desc[title] { cursor: text; border-radius: 6px; }
+.album-desc[title]:hover { background: var(--panel-2); }
+.album-desc-add { flex-basis: 100%; order: 3; text-align: left; justify-self: start; width: fit-content; font-size: 14px; }
 .page-head .actions { margin-left: auto; display: flex; gap: 8px; }
 .month-h { position: sticky; top: var(--top); z-index: 5; font-size: 19px; font-weight: 750; margin: 18px -24px 2px; padding: 12px 24px 8px; letter-spacing: -.015em; background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(8px); }
 .month-h small { font-weight: 500; font-size: 13px; color: var(--muted); margin-left: 8px; }
-.month-days { display: flex; flex-wrap: wrap; column-gap: 16px; }
+.month-days { display: flex; flex-direction: column; gap: 4px; }
+/* One row of the full-width layout (app.js layoutMonth sets each tile's size). */
+.jrow { display: flex; column-gap: 16px; overflow: hidden; }
+.jrow.cont .day-h { display: none; }
 /* Months scrolled far out of view skip layout and paint; after a long scroll the page holds
    thousands of tiles. "auto" remembers each month's real height once it has been shown.
    Only where the browser keeps the view steady when a month above draws (scroll anchoring):
@@ -130,16 +138,17 @@ body.has-scrubber #view { padding-right: 64px; }
 @supports (overflow-anchor: auto) {
   .month-days { content-visibility: auto; contain-intrinsic-size: auto 640px; }
 }
-.day-group { flex: 0 1 auto; min-width: 0; max-width: 100%; }
-.day-h { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--muted); margin: 10px 0 8px; font-weight: 550; height: 22px; }
+.day-group { flex: none; min-width: 0; }
+.day-h { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--muted); margin: 10px 0 8px; font-weight: 550; height: 22px; white-space: nowrap; overflow: hidden; }
+.day-h span { overflow: hidden; text-overflow: ellipsis; }
+.day-h .daysel { flex: none; }
 .day-h .daysel { width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--muted); background: transparent; cursor: pointer; padding: 0; display: none; place-items: center; }
 .day-group:hover .daysel, body.selecting .daysel { display: grid; }
 
 /* Justified grid: tiles grow in proportion to their aspect ratio */
-.grid { display: flex; flex-wrap: wrap; gap: 4px; }
-.grid::after { content: ""; flex-grow: 999999; }
+.grid { display: flex; gap: 4px; }
 .tile { position: relative; height: var(--tile-h); overflow: hidden; border-radius: 6px; background: var(--panel-2); cursor: pointer;
-  flex: calc(var(--r, 1) * 100) 1 calc(var(--r, 1) * var(--tile-h)); max-width: calc(var(--r, 1) * var(--tile-h) * 1.8); }
+  flex: none; width: calc(var(--r, 1) * var(--tile-h)); }
 .tile img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .25s, opacity .35s, border-radius .2s; opacity: 0; }
 .tile img.loaded { opacity: 1; }
 .tile:hover img { transform: scale(1.03); }

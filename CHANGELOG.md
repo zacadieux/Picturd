@@ -4,6 +4,13 @@ Picturd's built-in updater shows the section for the new version to admins in Se
 so keep each entry short and written for the person running the server. Add a `## <version>`
 section when you bump the version in package.json.
 
+## 0.16.0
+
+- Timeline, albums, favorites and search now fill the full width: photos are laid out in even rows like a photo wall, days sit side by side, and a long day carries on into the next row. No more empty space on the right or a lone photo on its own row, especially on phones.
+- iPhone HEIC photos are now shown, with thumbnails, previews and editing. Uploads, drive scans and phone backups all pick them up; HEIC files that phone backup saved on a drive before show up after the drive's next scan. The original HEIC file is kept as is.
+- Install Picturd on your home screen or desktop: "Add to Home Screen" (iPhone) or "Install app" (Chrome, Edge) now opens it in its own window with the Picturd icon.
+- Albums can have a description. Click the album's name or "Add a description" on the album page.
+
 ## 0.15.6
 
 - Android app: always opens on the timeline. It no longer opens backup setup after you sign in, and opening the app from the home screen no longer brings back Phone backup if it was left open. Backup is under Phone backup in the menu.

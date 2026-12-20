@@ -214,12 +214,20 @@ $('#shortcutsBtn').onclick = showShortcuts;
 function applySettings() {
   const s = state.user?.settings || {};
   document.documentElement.dataset.theme = s.theme || 'system';
+  // The installed app's title bar follows a theme picked in Settings, not only the system's.
+  for (const m of $$('meta[name="theme-color"]')) {
+    m.dataset.media ??= m.media;
+    m.media = s.theme === 'light' || s.theme === 'dark' ? '' : m.dataset.media;
+    if (s.theme === 'light' || s.theme === 'dark') m.content = s.theme === 'dark' ? '#121719' : '#f6f3ee';
+    else m.content = m.dataset.media.includes('dark') ? '#121719' : '#f6f3ee';
+  }
   const size = s.tileSize || 200;
   // Phones get a proportionally smaller row height so a desktop zoom level doesn't give one photo per row.
   const px = matchMedia('(max-width: 760px)').matches ? Math.round(size * 0.6) : size;
   if (s.tileSize) document.documentElement.style.setProperty('--tile-h', `${px}px`);
   else document.documentElement.style.removeProperty('--tile-h');
   $('#zoom').value = size;
+  relayoutAll();
 }
 let settingsTimer;
 function saveSettings(patch) {
@@ -230,6 +238,7 @@ function saveSettings(patch) {
 }
 $('#zoom').oninput = (e) => {
   document.documentElement.style.setProperty('--tile-h', `${e.target.value}px`);
+  relayoutAll();
   saveSettings({ tileSize: +e.target.value });
 };
 
@@ -342,9 +351,10 @@ function addMonthCount(h) {
 
 function appendPhotos(photos) {
   const groups = $('#groups');
+  const touched = new Set();
   for (const p of photos) {
     state.photos.push(p); state.byId.set(p.id, p);
-    const month = p.taken_at.slice(0, 7), day = p.taken_at.slice(0, 10);
+    const month = p.taken_at.slice(0, 7);
     let c = state.groupCursor;
     if (!c || c.month !== month) {
       const h = document.createElement('h2'); h.className = 'month-h'; h.dataset.month = month;
@@ -354,33 +364,125 @@ function appendPhotos(photos) {
       groups.append(h, days);
       c = state.groupCursor = { month, days };
     }
-    if (c.day !== day) {
-      const g = document.createElement('section'); g.className = 'day-group'; g.dataset.day = day;
-      g.innerHTML = `<div class="day-h"><button class="daysel" title="Select this day">${ICON.check.replace('<svg', '<svg style="width:12px;height:12px;stroke:#fff;stroke-width:3"')}</button>${esc(dayLabel(p.taken_at))}</div><div class="grid"></div>`;
-      c.days.append(g);
-      c.day = day; c.grid = $('.grid', g);
-    }
-    c.grid.append(tileEl(p));
+    c.days.append(tileEl(p));
+    touched.add(c.days);
   }
+  touched.forEach((box) => layoutMonth(box));
+}
+
+// ---------- Full-width rows ----------
+// Each month is laid out in rows that fill the width: a day's photos stay together, days sit
+// side by side, and a long day carries on into the next row. Each row's height stretches or
+// shrinks a little around the chosen tile size so the row ends flush. The layout reads the tiles
+// straight from the page, so after removing or replacing one, lay out its month again.
+const TILE_GAP = 4, DAY_GAP = 16;
+const DAYSEL = () => ICON.check.replace('<svg', '<svg style="width:12px;height:12px;stroke:#fff;stroke-width:3"');
+const tileHeight = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--tile-h')) || 200;
+function layoutMonth(box, W = box.clientWidth, H = tileHeight()) {
+  const tiles = [...box.getElementsByClassName('tile')];
+  if (!tiles.length) {
+    const h = box.previousElementSibling;
+    if (h?.classList.contains('month-h')) h.remove();
+    box.remove();
+    return;
+  }
+  if (!W) return;
+  // Close a row before or after the tile that overflows it, whichever keeps the row's height
+  // closer to the tile size.
+  const rows = [];
+  let row = [], sum = 0, gaps = 0;
+  for (const t of tiles) {
+    const it = { t, day: t.dataset.day, w: (+t.style.getPropertyValue('--r') || 1) * H };
+    const gap = row.length ? (row[row.length - 1].day === it.day ? TILE_GAP : DAY_GAP) : 0;
+    if (row.length && sum + gaps + gap + it.w > W) {
+      const before = (W - gaps) / sum, withIt = (W - gaps - gap) / (sum + it.w);
+      if (Math.abs(Math.log(withIt)) < Math.abs(Math.log(before))) {
+        row.push(it); rows.push({ row, s: withIt, gaps: gaps + gap });
+        row = []; sum = gaps = 0;
+      } else {
+        rows.push({ row, s: before, gaps });
+        row = [it]; sum = it.w; gaps = 0;
+      }
+      continue;
+    }
+    row.push(it); sum += it.w; gaps += gap;
+  }
+  if (row.length) {
+    // The month's last row fills the width only when that barely changes its height.
+    const s = (W - gaps) / sum;
+    rows.push({ row, s: s <= 1.3 ? s : 1, gaps, last: s > 1.3 });
+  }
+  const frag = document.createDocumentFragment(), seen = new Set();
+  for (const { row: items, s, gaps: g, last } of rows) {
+    const r = document.createElement('div'); r.className = 'jrow';
+    const h = Math.round(H * Math.min(s, 2));
+    const widths = items.map((it) => Math.floor(it.w * s));
+    // Rounding down leaves a few pixels over: the last tile takes them so the row ends flush.
+    if (!last) widths[widths.length - 1] += Math.max(0, Math.floor(W - g - widths.reduce((a, b) => a + b, 0) - 0.5));
+    let seg = null;
+    items.forEach((it, i) => {
+      if (!seg || seg.day !== it.day) {
+        const first = !seen.has(it.day); seen.add(it.day);
+        const p = state.byId.get(+it.t.dataset.id);
+        const label = first && p ? dayLabel(p.taken_at) : '';
+        const el = document.createElement('section'); el.className = 'day-group'; el.dataset.day = it.day;
+        // Only a day's first part has its date; where a day carries on into the next row, that part has none.
+        el.innerHTML = first ? `<div class="day-h" title="${esc(label)}"><button class="daysel" title="Select this day">${DAYSEL()}</button><span>${esc(label)}</span></div><div class="grid"></div>`
+          : '<div class="day-h"></div><div class="grid"></div>';
+        r.append(el);
+        seg = { day: it.day, el, grid: el.lastChild, w: 0 };
+      } else seg.w += TILE_GAP;
+      it.t.style.width = `${widths[i]}px`; it.t.style.height = `${h}px`;
+      seg.grid.append(it.t); seg.w += widths[i];
+      seg.el.style.width = `${seg.w}px`;
+    });
+    // A row that only carries on earlier days needs no date line: it sits close under the row above.
+    if (!r.querySelector('.day-h span')) r.classList.add('cont');
+    frag.append(r);
+  }
+  box.replaceChildren(frag);
+  syncDays(new Set(tiles.map((t) => t.dataset.day)));
+}
+// Lay out every month again, at most once a frame: after a resize or a tile size change.
+var relayoutQueued = false; // var: applySettings can run before this line
+function relayoutAll() {
+  if (relayoutQueued) return;
+  relayoutQueued = true;
+  requestAnimationFrame(() => { relayoutQueued = false; $$('.month-days', view).forEach((b) => layoutMonth(b)); });
+}
+let lastViewWidth = 0;
+new ResizeObserver(([e]) => {
+  const w = Math.round(e.contentRect.width);
+  if (w !== lastViewWidth) { lastViewWidth = w; relayoutAll(); }
+}).observe(view);
+// Take a tile off the page and close the gap it leaves.
+function removeTile(id) {
+  const t = view.querySelector(`.tile[data-id="${id}"]`);
+  const box = t?.closest('.month-days');
+  t?.remove();
+  if (box) layoutMonth(box);
 }
 
 const tileRatio = (p) => (p.width && p.height ? Math.max(0.5, Math.min(2.6, p.width / p.height)) : 1);
 function tileEl(p) {
   const el = document.createElement('div');
   el.className = 'tile' + (state.selected.has(p.id) ? ' selected' : '');
-  el.dataset.id = p.id;
+  el.dataset.id = p.id; el.dataset.day = p.taken_at.slice(0, 10);
   el.style.setProperty('--r', tileRatio(p).toFixed(3));
   const badges = [p.favorite ? `<span class="fav">${ICON.heart}</span>` : '', p.read_only ? `<span class="drv" title="On drive: ${esc(p.source_name || '')}">${ICON.drive}</span>` : '', p.media_type === 'video' ? `<span class="dur">${ICON.play}${fmtDur(p.duration)}</span>` : ''].join('');
   el.innerHTML = `<img loading="lazy" decoding="async" alt="${esc(p.original_name)}" src="/media/thumb/${p.id}?v=${p.v || ''}" onload="this.classList.add('loaded')" onerror="this.classList.add('loaded')">
     <button class="check" aria-label="Select">${ICON.check}</button>${badges ? `<div class="badges">${badges}</div>` : ''}`;
   return el;
 }
-function refreshTile(p) { view.querySelector(`.tile[data-id="${p.id}"]`)?.replaceWith(tileEl(p)); }
+function refreshTile(p) {
+  const old = view.querySelector(`.tile[data-id="${p.id}"]`); if (!old) return;
+  const el = tileEl(p); el.style.width = old.style.width; el.style.height = old.style.height; old.replaceWith(el);
+}
 
 view.addEventListener('click', (e) => {
   const daysel = e.target.closest('.daysel');
   if (daysel) {
-    const ids = $$('.tile', daysel.closest('.day-group')).map((t) => +t.dataset.id);
+    const ids = $$(`.tile[data-day="${daysel.closest('.day-group').dataset.day}"]`, view).map((t) => +t.dataset.id);
     const all = ids.every((id) => state.selected.has(id));
     ids.forEach((id) => (all ? state.selected.delete(id) : state.selected.add(id)));
     syncSelection(); return;
@@ -509,11 +611,20 @@ function syncSelection() {
   const changed = new Set();
   for (const t of view.getElementsByClassName('tile')) {
     const on = state.selected.has(+t.dataset.id);
-    if (on !== t.classList.contains('selected')) { t.classList.toggle('selected', on); const g = t.closest('.day-group'); if (g) changed.add(g); }
+    if (on !== t.classList.contains('selected')) { t.classList.toggle('selected', on); changed.add(t.dataset.day); }
   }
-  changed.forEach((g) => { const tiles = g.getElementsByClassName('tile'); g.classList.toggle('allsel', tiles.length > 0 && [...tiles].every((t) => t.classList.contains('selected'))); });
+  syncDays(changed);
   const ids = [...state.selected];
   $('#selFav').textContent = ids.length && ids.every((id) => state.byId.get(id)?.favorite) ? 'Unfavorite' : 'Favorite';
+}
+// A day's select circle is filled when every one of its tiles is selected (a day can span rows).
+function syncDays(days) {
+  for (const day of days) {
+    if (!day) continue;
+    const tiles = $$(`.tile[data-day="${day}"]`, view);
+    const all = tiles.length > 0 && tiles.every((t) => t.classList.contains('selected'));
+    $$(`.day-group[data-day="${day}"]`, view).forEach((g) => g.classList.toggle('allsel', all));
+  }
 }
 function clearSelection() { state.selected.clear(); syncSelection(); }
 $('#selClear').onclick = clearSelection;
@@ -735,13 +846,13 @@ async function renderAlbum(id) {
     : ` · Shared by ${esc(album.owner_name || 'someone')} · ${canAdd ? 'you can add photos' : 'view only'}`;
   const head = `<h1 id="albumTitle" ${owner ? 'title="Click to rename" style="cursor:text"' : ''}>${esc(album.name)}</h1>
     <div class="sub">${plural(album.count, 'item')}${album.first_taken ? ' · ' + rangeLabel(album.first_taken, album.last_taken) : ''}${who}</div>
+    ${album.description ? `<p class="album-desc" id="albumDesc" ${owner ? 'title="Click to edit" tabindex="0"' : ''}>${esc(album.description)}</p>`
+      : owner ? '<button class="link album-desc-add" id="albumDesc">Add a description</button>' : ''}
     <div class="actions">${canAdd ? `<button class="btn" id="albumAdd">${ICON.plus}Upload to album</button>` : ''}${owner ? `<button class="btn ghost" id="albumShare">${ICON.users}Share</button>` : ''}${album.count ? `<button class="btn ghost" id="albumZip">Download</button>` : ''}${owner ? '<button class="btn ghost danger-text" id="albumDel">Delete album</button>' : '<button class="btn ghost" id="albumLeave">Leave album</button>'}</div>`;
   await renderMediaView({ album: id }, { head, sub: ' ', emptyTitle: 'This album is empty', emptyText: canAdd ? 'Select items in your timeline and choose "Add to album", or drop files here to upload straight into this album.' : 'Nothing has been added yet.' });
   $('#subline')?.remove();
-  if (owner) $('#albumTitle').onclick = async () => {
-    const name = await promptModal('Rename album', 'Album name', album.name);
-    if (name && name !== album.name) { await api(`/api/albums/${id}`, { method: 'PATCH', body: { name } }); route(); }
-  };
+  if (owner) $('#albumTitle').onclick = $('#albumDesc').onclick = (e) => albumDetailsModal(album, e.currentTarget.id === 'albumDesc');
+  if (owner) $('#albumDesc').onkeydown = (e) => { if (e.key === 'Enter') albumDetailsModal(album, true); };
   if (canAdd) $('#albumAdd').onclick = () => pickUpload(album.id);
   if ($('#albumZip')) $('#albumZip').onclick = () => downloadAlbum(album);
   if (owner) $('#albumShare').onclick = () => shareModal(album);
@@ -755,6 +866,30 @@ async function renderAlbum(id) {
     if (!(await confirmModal(`Delete "${album.name}"?`, `The album is removed${album.share_count ? ` for everyone it's shared with` : ''}. Its photos and videos stay in your library.`, 'Delete album'))) return;
     await api(`/api/albums/${id}`, { method: 'DELETE' });
     location.hash = '#/albums';
+  };
+}
+
+// The album's name and description, edited together.
+function albumDetailsModal(album, focusDescription = false) {
+  const body = $('#modalBody');
+  body.innerHTML = `<h2>Album details</h2><form>
+    <label class="field"><span>Name</span><input name="name" maxlength="200" required value="${esc(album.name)}"></label>
+    <label class="field"><span>Description</span><textarea name="description" rows="4" maxlength="2000" placeholder="What's this album about? Where and when, who was there…">${esc(album.description || '')}</textarea></label>
+    <div class="form-error" hidden></div>
+    <div class="row"><button class="btn ghost" type="button" data-cancel>Cancel</button><button class="btn primary">Save</button></div></form>`;
+  openModal();
+  const form = $('form', body), field = focusDescription ? form.description : form.name;
+  field.focus(); if (!focusDescription) field.select();
+  $('[data-cancel]', body).onclick = closeModal;
+  modalEscape = closeModal;
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const name = form.name.value.trim(), description = form.description.value.trim();
+    if (!name) return;
+    try {
+      if (name !== album.name || description !== (album.description || '')) await api(`/api/albums/${album.id}`, { method: 'PATCH', body: { name, description } });
+      closeModal(); route();
+    } catch (ex) { const err = $('.form-error', body); err.textContent = ex.message; err.hidden = false; }
   };
 }
 
@@ -1489,7 +1624,7 @@ $('#vFav').onclick = async () => {
 };
 $('#vAlbum').onclick = () => pickAlbum([state.photos[vIndex].id], () => { if (!$('#vInfoPanel').hidden) renderInfo(state.photos[vIndex]); });
 function dropFromViewer(p) {
-  view.querySelector(`.tile[data-id="${p.id}"]`)?.remove();
+  removeTile(p.id);
   state.photos.splice(vIndex, 1); state.byId.delete(p.id);
   loadStats();
   if (!state.photos.length) { closeViewer(); return route(); }
@@ -2303,7 +2438,7 @@ $('#edSave').onclick = async () => {
     if (r.replaced) {
       const at = state.photos.indexOf(p);
       if (at >= 0) { state.photos.splice(at, 1); state.byId?.delete(p.id); if (at < vIndex) vIndex--; }
-      view.querySelector(`.tile[data-id="${p.id}"]`)?.remove();
+      removeTile(p.id);
     }
     vDirty = true; showItem(); loadStats();
     if (r.replaced) toast(`Saved. The original is in the trash for ${r.trash_days} days.`, { label: 'Undo', run: async () => {
