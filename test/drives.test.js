@@ -10,6 +10,8 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'picturd-drives-'));
 const ROOT = path.join(tmp, 'drives');
 process.env.DATA_DIR = path.join(tmp, 'data');
 process.env.PICTURD_DRIVES_ROOT = ROOT;
+// These tests cover what happens to files Picturd can't show, so HEIC stays one of them (see heic.test.js).
+process.env.HEIF_DECODER = 'off';
 const sharp = require('sharp');
 const app = require('../src/server');
 

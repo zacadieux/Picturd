@@ -176,6 +176,11 @@ test('albums, favorites, edit date, delete', async () => {
   assert.equal(album.count, 3);
   await zac.post(`/api/albums/${album.id}/photos/remove`, { photoIds: [ids[0]] });
   assert.equal((await zac.get(`/api/albums/${album.id}`)).count, 2);
+  // A description: tidied (line endings, control characters, long blank runs), and cleared with "".
+  const d = (await zac.json('PATCH', `/api/albums/${album.id}`, { description: '  Lisbon\r\n\r\n\r\n\r\nwith Sam\u0007  ' })).body;
+  assert.equal(d.description, 'Lisbon\n\nwith Sam');
+  assert.equal((await zac.json('PATCH', `/api/albums/${album.id}`, { description: '' })).body.description, null);
+  assert.equal((await sam.json('PATCH', `/api/albums/${album.id}`, { description: 'mine now' })).status, 404, 'only the owner edits it');
   await zac.post('/api/photos/bulk', { ids: [ids[0]], action: 'favorite' });
   assert.equal((await zac.get('/api/photos?favorite=1')).photos.length, 1);
   const upd = (await zac.json('PATCH', `/api/photos/${ids[1]}`, { taken_at: '2001-02-03T04:05' })).body;

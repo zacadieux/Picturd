@@ -6,6 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { pathToFileURL } = require('url');
 const sharp = require('sharp');
+const { isHeic, decodeHeic } = require('./heic');
 const { DIRS } = require('./db');
 
 // The edit math is an ES module shared with the browser, so preview and saved copy match.
@@ -41,7 +42,8 @@ async function renderEdited(srcPath, photo, edits) {
   const opts = { failOn: 'none', animated: false, limitInputPixels: MAX_PIXELS };
   const raw = async (img) => { const { data, info } = await img.raw().toBuffer({ resolveWithObject: true }); return sharp(data, { raw: { width: info.width, height: info.height, channels: info.channels } }); };
 
-  let img = await raw(sharp(srcPath, opts).rotate());
+  // A HEIC original is decoded by libheif, which already turns it upright.
+  let img = isHeic(srcPath) ? await raw(sharp(await decodeHeic(srcPath), opts)) : await raw(sharp(srcPath, opts).rotate());
   if (e.rotate) img = await raw(img.rotate(e.rotate));
   if (e.flipH || e.flipV) { if (e.flipH) img = img.flop(); if (e.flipV) img = img.flip(); img = await raw(img); }
   let { width, height, channels } = await img.metadata();

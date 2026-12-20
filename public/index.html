@@ -6,6 +6,14 @@
   <meta name="color-scheme" content="light dark">
   <title>Picturd</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <!-- Add to Home Screen / Install: opens in its own window with the Picturd icon -->
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Picturd">
+  <meta name="theme-color" content="#f6f3ee" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#121719" media="(prefers-color-scheme: dark)">
   <link rel="stylesheet" href="/app.css">
 </head>
 <body class="booting">
@@ -94,7 +102,7 @@
       </div>
       <label class="btn primary upload-btn">
         <svg viewBox="0 0 24 24"><path d="M12 16V4M6 10l6-6 6 6M4 20h16"/></svg><span>Upload</span>
-        <input type="file" id="fileInput" multiple accept="image/*,video/*,.mkv,.avi,.mov,.m4v,.3gp" hidden>
+        <input type="file" id="fileInput" multiple accept="image/*,video/*,.heic,.heif,.mkv,.avi,.mov,.m4v,.3gp" hidden>
       </label>
     </header>
 
