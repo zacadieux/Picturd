@@ -44,19 +44,32 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
+      # The in-app updater can only install a build signed with the same key as the app on the phone,
+      # so a missing or broken key is loud: a warning on every build, and a failed build if the key
+      # is there but can't be opened. Spaces and line breaks pasted into the secrets are ignored.
       - name: Signing key
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE" ]; then
-            echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/picturd.jks"
+            printf %s "$KEYSTORE" | tr -d ' \r\n\t' | base64 -d > "$RUNNER_TEMP/picturd.jks"
+            pw=$(printf %s "$PASSWORD" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+            if ! keytool -list -keystore "$RUNNER_TEMP/picturd.jks" -storepass "$pw" -alias picturd >/dev/null; then
+              echo "::error::ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD don't open a keystore with the alias picturd. Check both secrets."
+              exit 1
+            fi
+            echo "::add-mask::$pw"
             echo "PICTURD_KEYSTORE=$RUNNER_TEMP/picturd.jks" >> "$GITHUB_ENV"
+            echo "PICTURD_KEYSTORE_PASSWORD=$pw" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY=true" >> "$GITHUB_ENV"
+            echo "Signing with the release key."
           else
-            echo "No signing secret: using the debug key."
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret: this APK is signed with a throwaway debug key, so the in-app updater can't install it over an existing app."
+            echo "RELEASE_KEY=false" >> "$GITHUB_ENV"
           fi
       - name: Build
         env:
-          PICTURD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           PICTURD_VERSION_CODE: ${{ github.run_number }}
         run: |
           chmod +x gradlew
@@ -73,8 +86,8 @@ jobs:
           notes=$(git log -1 --no-merges --format=%s -- .)
           jq -n --argjson build "$BUILD" --arg version "1.0.$BUILD" --arg notes "$notes" \
             --arg sha256 "$(sha256sum picturd.apk | cut -d' ' -f1)" --argjson size "$(stat -c%s picturd.apk)" \
-            --arg signer "$signer" --arg date "$(date -u +%FT%TZ)" \
-            '{build: $build, version: $version, notes: $notes, apk: "picturd.apk", sha256: $sha256, size: $size, signer: $signer, date: $date}' > latest.json
+            --arg signer "$signer" --argjson release_key "${RELEASE_KEY:-false}" --arg date "$(date -u +%FT%TZ)" \
+            '{build: $build, version: $version, notes: $notes, apk: "picturd.apk", sha256: $sha256, size: $size, signer: $signer, release_key: $release_key, date: $date}' > latest.json
           cat latest.json
       - uses: actions/upload-artifact@v4
         with:

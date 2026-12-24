@@ -44,6 +44,8 @@ object AppUpdater {
         val apk: String, val sha256: String, val size: Long,
         /** SHA-256 of the signing certificate, or null if the manifest doesn't say. */
         val signer: String?,
+        /** Signed with Picturd's permanent key (false: a throwaway CI debug key; null: not said). */
+        val releaseKey: Boolean? = null,
     )
 
     /** Messages from the installer for the screen that's open (null when there's nothing to show). */
@@ -68,6 +70,7 @@ object AppUpdater {
             sha256 = j.optString("sha256", "").lowercase(),
             size = j.optLong("size", 0),
             signer = j.optString("signer", "").lowercase().replace(":", "").takeIf { it.length == 64 },
+            releaseKey = if (j.has("release_key")) j.optBoolean("release_key") else null,
         )
     }
 
@@ -173,9 +176,14 @@ object AppUpdater {
         val notes = r.notes.ifBlank { "Bug fixes and improvements." }
         if (!sameSigner(activity, r)) {
             // A build signed with another key (the CI's throwaway debug key): Android refuses to install it over this app.
+            val why = if (r.releaseKey == true)
+                "This version uses Picturd's permanent signing key, and the app on your phone doesn't yet, so Android can't install it as an update. " +
+                    "Reinstall once: uninstall Picturd, then install the new version from the download link. After that, updates install from inside the app."
+            else
+                "This version is signed differently from the one on your phone, so it can't be installed as an update. " +
+                    "Uninstall Picturd, then install the new version from the download link."
             AlertDialog.Builder(activity).setTitle("Picturd ${r.version} is available")
-                .setMessage("$notes\n\nThis version is signed differently from the one on your phone, so it can't be installed as an update. " +
-                    "Uninstall Picturd, then install the new version from the download link. Your photos are safe on the server; you'll sign in again.")
+                .setMessage("$notes\n\n$why Your photos are safe on the server; you'll sign in again.")
                 .setPositiveButton("Download") { _, _ -> openLink(activity, APK_URL) }
                 .setNegativeButton("Later") { _, _ -> if (!manual) Prefs(activity).skippedBuild = r.build }
                 .show()
