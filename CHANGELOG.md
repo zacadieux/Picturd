@@ -4,6 +4,10 @@ Picturd's built-in updater shows the section for the new version to admins in Se
 so keep each entry short and written for the person running the server. Add a `## <version>`
 section when you bump the version in package.json.
 
+## 0.16.1
+
+- Android app: Phone backup closes when you leave it, so the app always comes back on the timeline, from the home screen or the recent apps list. Tapping the backup notification opens the timeline with Phone backup on top.
+
 ## 0.16.0
 
 - Timeline, albums, favorites and search now fill the full width: photos are laid out in even rows like a photo wall, days sit side by side, and a long day carries on into the next row. No more empty space on the right or a lone photo on its own row, especially on phones.

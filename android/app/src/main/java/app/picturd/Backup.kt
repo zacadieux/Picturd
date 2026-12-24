@@ -130,7 +130,8 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         else ForegroundInfo(NOTIFY_PROGRESS, n)
 
     private fun openBackupScreen(): PendingIntent = PendingIntent.getActivity(
-        applicationContext, 0, Intent(applicationContext, BackupActivity::class.java),
+        applicationContext, 0,
+        Intent(applicationContext, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN_BACKUP, true),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
