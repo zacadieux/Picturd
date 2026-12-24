@@ -39,13 +39,17 @@ class BackupActivity : AppCompatActivity() {
     private lateinit var enabled: CompoundButton
     private var pending: Int? = null
     private var drivesError: String? = null
+    /** True while a screen this one opened (permission prompt, app settings) is in front. */
+    private var awaitingChild = false
 
-    private val askPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+    private val askPermissionsLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        awaitingChild = false
         if (!MediaScan.hasPermission(this)) {
             // Asked before and refused: Android won't show the prompt again, so offer the app's settings.
             AlertDialog.Builder(this)
                 .setMessage("Picturd needs access to your photos and videos to back them up.")
                 .setPositiveButton("Open settings") { _, _ ->
+                    awaitingChild = true
                     startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
                 }
                 .setNegativeButton("Not now", null)
@@ -69,7 +73,7 @@ class BackupActivity : AppCompatActivity() {
         status = findViewById(R.id.status)
         progress = findViewById(R.id.progress)
         permissionBtn = findViewById(R.id.permission)
-        permissionBtn.setOnClickListener { askPermissions.launch(MediaScan.permissionsToAsk()) }
+        permissionBtn.setOnClickListener { askPermissions() }
 
         enabled = findViewById(R.id.enabled)
         enabled.isChecked = prefs.backupOn
@@ -80,14 +84,14 @@ class BackupActivity : AppCompatActivity() {
                 return@setOnCheckedChangeListener
             }
             prefs.backupOn = on
-            if (on && !MediaScan.hasPermission(this)) askPermissions.launch(MediaScan.permissionsToAsk())
+            if (on && !MediaScan.hasPermission(this)) askPermissions()
             if (on) Backup.runNow(this) else Backup.cancelAll(this)
             settingsChanged()
         }
         findViewById<Button>(R.id.now).setOnClickListener {
             when {
                 !prefs.configured -> status.text = "Pick a drive for at least one folder first."
-                !MediaScan.hasPermission(this) -> askPermissions.launch(MediaScan.permissionsToAsk())
+                !MediaScan.hasPermission(this) -> askPermissions()
                 else -> {
                     Backup.runNow(this)
                     status.text = if (prefs.wifiOnly) "Starting. It waits for Wi-Fi if you're not on it." else "Starting…"
@@ -129,12 +133,31 @@ class BackupActivity : AppCompatActivity() {
                 while (true) { showStatus(); delay(if (Backup.lock.isLocked) 500 else 2000) }
             }
         }
-        if (!MediaScan.hasPermission(this)) askPermissions.launch(MediaScan.permissionsToAsk())
+        if (!MediaScan.hasPermission(this)) askPermissions()
+    }
+
+    private fun askPermissions() {
+        awaitingChild = true
+        askPermissionsLauncher.launch(MediaScan.permissionsToAsk())
+    }
+
+    override fun onRestart() {
+        super.onRestart()
+        awaitingChild = false // back from the app's settings or a full-screen permission picker
     }
 
     override fun onResume() {
         super.onResume()
         refreshAll()
+    }
+
+    /**
+     * Leaving Phone backup (Home, another app, the screen turning off) closes it, so Picturd
+     * always comes back on the timeline. Its own permission prompt and the app's settings page don't.
+     */
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations && !awaitingChild && !isFinishing) finish()
     }
 
     private fun bindSwitch(id: Int, value: Boolean, set: (Boolean) -> Unit) {

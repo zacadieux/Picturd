@@ -34,6 +34,11 @@ import kotlinx.coroutines.withContext
  * The page shows a "Phone backup" menu item that opens the native backup screen.
  */
 class MainActivity : AppCompatActivity() {
+    companion object {
+        /** The backup notification opens the timeline with Phone backup on top, so the task always starts at the timeline. */
+        const val EXTRA_OPEN_BACKUP = "open_backup"
+    }
+
     private lateinit var prefs: Prefs
     private lateinit var web: WebView
     private lateinit var root: FrameLayout
@@ -133,6 +138,18 @@ class MainActivity : AppCompatActivity() {
                     .setNegativeButton("Close", null).show()
             }
         }
+        if (savedInstanceState == null) openBackupIfAsked(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openBackupIfAsked(intent)
+    }
+
+    private fun openBackupIfAsked(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_BACKUP, false) != true) return
+        intent.removeExtra(EXTRA_OPEN_BACKUP)
+        startActivity(Intent(this, BackupActivity::class.java))
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
