@@ -37,7 +37,11 @@ All of these are optional.
 | `PICTURD_TAG` | `latest` | Image tag. Follow `latest`, pin a version such as `0.10.0`, or `0.10` for the newest 0.10.x |
 | `PICTURD_PORT` | `3000` | Port on the host |
 | `TZ` | `UTC` | Your timezone, for example `America/New_York` |
-| `TRUST_PROXY` | empty | Set to `1` behind a reverse proxy |
+| `TRUST_PROXY` | local network | Which reverse proxies to trust for client IPs and HTTPS. By default a proxy on this machine or a private network (where Docker puts one) is trusted. Set a hop count (`1`), the proxy's address or subnet, or `off`. Settings → Server warns when it's wrong |
+| `PICTURD_BACKUPS` | on | Nightly copy of the database (`off` to turn it off). Settings → Server lists the copies and has **Back up now** |
+| `PICTURD_BACKUP_DIR` | `<data>/backups` | Where database copies go. A folder on another disk is safer |
+| `PICTURD_BACKUP_KEEP` | `7` | How many daily copies to keep |
+| `PICTURD_BACKUP_HOUR` | `3` | Hour of the day (server time) the copy is made |
 | `MAX_UPLOAD_MB` | `4096` | Largest single upload |
 | `TRASH_DAYS` | `30` | Days deleted items stay in the trash |
 | `SCAN_CONCURRENCY` | `3` | Files a drive scan indexes at once (1 to 8). Lower it on a slow NAS or a small CPU |
@@ -135,9 +139,17 @@ node src/import.js --user <username> /import
 
 ## Behind a reverse proxy (Nginx Proxy Manager, Traefik, Caddy)
 
-- Set `TRUST_PROXY=1` so secure cookies and the sign-in rate limit see the real client.
+- A proxy on the same machine or a private network (the usual Docker setup) is trusted by default, so secure cookies and the sign-in rate limit see the real client. If Settings → Server says the proxy isn't trusted, set `TRUST_PROXY` to its address or to `1`.
 - Allow large request bodies so video uploads aren't cut off. In Nginx Proxy Manager, open the proxy host, go to **Advanced**, and add `client_max_body_size 0;`.
 - Serve it over HTTPS.
+
+## Restoring a database backup
+
+Picturd copies its database (accounts, albums, favorites, shares, what's indexed where) every night into `backups/` in the data volume, or `PICTURD_BACKUP_DIR`. Photos and videos are not in it. To restore one:
+
+1. Stop the stack.
+2. In the data volume, replace `picturd.db` with the backup you want (for example `backups/picturd-2026-12-24.db`), and delete `picturd.db-wal` and `picturd.db-shm`.
+3. Start the stack, then run **Check library** in Settings → Server to rebuild any missing thumbnails.
 
 ## Troubleshooting
 

@@ -1108,7 +1108,17 @@ async function renderSettings(section) {
     const used = srv.disk ? srv.disk.total - srv.disk.free : 0;
     const pct = srv.disk ? Math.round((used / srv.disk.total) * 100) : 0;
     const row = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`;
+    // Proxy headers from an address Picturd doesn't trust, or HTTPS in the browser that the server
+    // doesn't see: sign-ins share one rate limit and cookies aren't Secure.
+    const px = srv.proxy || {};
+    const proxyIssue = px.untrusted || (location.protocol === 'https:' && !px.secure);
+    const proxyText = proxyIssue
+      ? `<span class="warn-text">Not trusted${px.untrusted ? ` (requests come through ${esc(px.untrusted.from)})` : ''}</span>`
+      : px.trusted_at ? 'Trusted' + (px.setting ? '' : ' <small class="muted">(local network, the default)</small>') : (px.setting ? 'Set' : 'None seen') ;
     view.innerHTML = `<div class="cards">
+      ${proxyIssue ? `<div class="card proxy-warn"><h2>Your reverse proxy isn't trusted</h2>
+        <p>Picturd is reached through a proxy${px.untrusted ? ` at <code>${esc(px.untrusted.from)}</code>` : ''} that it doesn't trust, so it can't see who is signing in or that the connection is HTTPS. Everyone shares one sign-in limit (10 wrong passwords from anyone lock everybody out for 15 minutes), and the sign-in cookie isn't marked secure.</p>
+        <p class="muted small">Fix: set <code>TRUST_PROXY</code> in your Portainer stack to the proxy's address${px.untrusted ? ` (<code>${esc(String(px.untrusted.from).replace(/^::ffff:/, ''))}</code>)` : ''} or to <code>1</code> if Picturd is only reachable through it, then update the stack.${px.setting ? ` It is set to <code>${esc(px.setting)}</code> now.` : ''}</p></div>` : ''}
       <div class="card">
         <div class="card-head"><h2>Picturd ${esc(srv.version)}</h2><a class="btn ghost" href="https://github.com/zacadieux/Picturd/blob/main/CHANGELOG.md" target="_blank" rel="noopener">What's new</a></div>
         <div id="updateBox" class="update-box"><p class="muted small">Checking for updates…</p></div>
@@ -1127,12 +1137,76 @@ async function renderSettings(section) {
         ${row('Drives folder', srv.drive_roots.map((r) => `<code>${esc(r)}</code>`).join(' '))}
         ${row('Trash kept for', `${srv.trash_days} days <small class="muted">(TRASH_DAYS)</small>`)}
         ${row('Largest upload', `${(srv.max_upload_mb / 1024).toFixed(srv.max_upload_mb % 1024 ? 1 : 0)} GB <small class="muted">(MAX_UPLOAD_MB)</small>`)}
+        ${row('Reverse proxy', `${proxyText} <small class="muted">(TRUST_PROXY${px.setting ? `=${esc(px.setting)}` : ''})</small>`)}
         ${row('Node.js', esc(srv.node))}
       </dl><p class="muted small">These come from the container's environment variables. Change them in your Portainer stack, then update the stack.</p></div>
+      <div class="card" id="backupCard"><h2>Database backups</h2><p class="muted small">Loading…</p></div>
+      <div class="card" id="checkCard"><h2>Check library</h2><p class="muted small">Loading…</p></div>
       </div>`;
     inSettings(section);
     loadUpdateBox(token);
+    loadBackups(token);
+    loadLibraryCheck(token);
   }
+}
+
+// ---------- Database backups (Settings > Server) ----------
+async function loadBackups(token, st) {
+  try { st ??= await api('/api/backups'); } catch (e) { st = { error: e.message }; }
+  const card = $('#backupCard'); if (token !== state.route || !card) return;
+  if (st.error) { card.innerHTML = `<h2>Database backups</h2><p class="form-error">${esc(st.error)}</p>`; return; }
+  const last = st.last, newest = st.files[0];
+  const files = st.files.map((f) => `<li><a href="/api/backups/${encodeURIComponent(f.name)}" download>${esc(fmtViewerShort.format(parseLocal(f.date)))}</a><small class="muted">${fmtSize(f.size)}</small></li>`).join('');
+  card.innerHTML = `<div class="card-head"><h2>Database backups</h2><button class="btn ghost" id="backupNow" ${st.running ? 'disabled' : ''}>${st.running ? 'Backing up…' : 'Back up now'}</button></div>
+    <p>${!st.enabled ? 'Nightly backups are off (PICTURD_BACKUPS=off).'
+      : newest ? `Last backup ${timeAgo(newest.at)}. A new one is made every night at ${String(st.hour).padStart(2, '0')}:00 and the newest ${st.keep} are kept.`
+      : `The first backup runs within a few minutes, then every night at ${String(st.hour).padStart(2, '0')}:00.`}</p>
+    ${last?.error ? `<p class="form-error">The last backup didn't work: ${esc(last.error)}</p>` : ''}
+    ${files ? `<ul class="backup-list">${files}</ul>` : ''}
+    <p class="muted small">Backups hold accounts, albums, favorites, shares and what's indexed where, not the photos and videos themselves: back those up with your disks. They are saved in <code>${esc(st.dir)}</code> (PICTURD_BACKUP_DIR; another disk is safer). To restore one, stop Picturd, replace <code>picturd.db</code> in the data folder with the backup, delete <code>picturd.db-wal</code> and <code>picturd.db-shm</code>, and start it again.</p>`;
+  $('#backupNow').onclick = async (e) => {
+    e.target.disabled = true; e.target.textContent = 'Backing up…';
+    try { const r = await api('/api/backups', { method: 'POST' }); toast('Backup saved'); loadBackups(token, r); }
+    catch (ex) { toast(ex.message); loadBackups(token); }
+  };
+}
+
+// ---------- Check library (Settings > Server) ----------
+let checkPoll = null;
+async function loadLibraryCheck(token, j) {
+  clearTimeout(checkPoll);
+  try { j ??= await api('/api/library-check'); } catch (e) { j = { state: 'failed', error: e.message }; }
+  const card = $('#checkCard'); if (token !== state.route || !card) return;
+  const running = j.state === 'running';
+  const pct = j.total ? Math.round((j.checked / j.total) * 100) : 0;
+  let html = `<div class="card-head"><h2>Check library</h2><button class="btn ghost" id="checkNow" ${running ? 'disabled' : ''}>${running ? 'Checking…' : j.state === 'idle' ? 'Check library' : 'Check again'}</button></div>`;
+  if (j.state === 'idle') html += '<p class="muted small">Looks at every photo and video: makes missing thumbnails again, and lists uploads whose original file is gone (after moving disks or restoring a backup, say). Safe to run any time.</p>';
+  else if (running) html += `<p>Checked ${j.checked.toLocaleString()} of ${j.total.toLocaleString()} items${j.rebuilt ? `, ${plural(j.rebuilt, 'thumbnail')} made again` : ''}…</p><div class="disk"><i style="width:${pct}%"></i></div>`;
+  else if (j.state === 'failed') html += `<p class="form-error">The check stopped: ${esc(j.error || 'unknown error')}</p>`;
+  else {
+    const ok = !j.missing_count && !j.rebuild_failed && !j.drive_missing && !j.drives_offline.length;
+    html += `<p>${ok && !j.rebuilt ? `<b>All ${plural(j.checked, 'item')} are fine.</b>` : `Checked ${plural(j.checked, 'item')} ${timeAgo(j.finished_at)}.`}</p><ul class="check-list">
+      ${j.rebuilt ? `<li class="ok">Made ${plural(j.rebuilt, 'missing thumbnail')} again.</li>` : ''}
+      ${j.rebuild_failed ? `<li class="warn-text">${plural(j.rebuild_failed, 'thumbnail')} couldn't be made (the file may be damaged; the server log names them).</li>` : ''}
+      ${j.missing_count ? `<li class="warn-text">${plural(j.missing_count, 'upload')} ${j.missing_count === 1 ? 'has' : 'have'} lost ${j.missing_count === 1 ? 'its' : 'their'} original file.</li>` : ''}
+      ${j.drive_missing ? `<li>${plural(j.drive_missing, 'item')} on drives ${j.drive_missing === 1 ? 'is' : 'are'} gone from the drive. The drive's next scan takes ${j.drive_missing === 1 ? 'it' : 'them'} out.</li>` : ''}
+      ${j.drives_offline.map((d) => `<li class="warn-text">The drive "${esc(d.name)}" isn't mounted (<code>${esc(d.path)}</code>), so its ${plural(d.items, 'item')} weren't checked.</li>`).join('')}
+    </ul>`;
+    if (j.missing_count) {
+      const open = j.missing.filter((m) => !m.in_trash).length;
+      html += `<details class="missing"><summary>Show ${j.missing_count > j.missing.length ? `the first ${j.missing.length}` : 'them'}</summary><ul>${j.missing.map((m) => `<li>${esc(m.name)} <small class="muted">${esc(m.owner || '')} · ${esc(fmtViewerShort.format(parseLocal(m.taken_at)))}${m.in_trash ? ' · in the trash' : ''}</small></li>`).join('')}</ul></details>
+        ${open ? `<div class="row"><button class="btn ghost" id="checkTrash">Move ${j.missing_count === j.missing.length ? 'them' : 'all'} to the trash</button></div><p class="muted small">If the files are only on a disk that isn't mounted right now, mount it and check again instead. In the trash they can still be restored for ${state.trashDays || 30} days.</p>` : ''}`;
+    }
+  }
+  card.innerHTML = html;
+  $('#checkNow').onclick = async () => { try { loadLibraryCheck(token, await api('/api/library-check', { method: 'POST' })); } catch (e) { toast(e.message); } };
+  const tr = $('#checkTrash');
+  if (tr) tr.onclick = async () => {
+    if (!(await confirmModal(`Move ${plural(j.missing_count, 'item')} to the trash?`, "Their original files are already gone, so they can't be shown or downloaded. Each goes to its owner's trash, where it can be restored until the trash is emptied.", 'Move to trash'))) return;
+    try { const r = await api('/api/library-check/trash', { method: 'POST' }); state.trashDays = r.trash_days; toast(`Moved ${plural(r.count, 'item')} to the trash`); loadStats(); loadLibraryCheck(token, r.check); }
+    catch (e) { toast(e.message); }
+  };
+  if (running) checkPoll = setTimeout(() => loadLibraryCheck(token), 1000);
 }
 
 // ---------- Built-in updater (Settings > Server) ----------
