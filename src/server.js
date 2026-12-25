@@ -12,6 +12,8 @@ const { planZip, streamZip } = require('./zip');
 const dupes = require('./dupes');
 const { gzipResponses, staticGzip } = require('./compress');
 const updater = require('./updater');
+const backup = require('./backup');
+const libcheck = require('./libcheck');
 
 const PORT = +process.env.PORT || 3000;
 // Subquery: ids of enabled drives a user (bound parameter) can see.
@@ -23,7 +25,30 @@ const VERSION = require('../package.json').version;
 
 const app = express();
 app.disable('x-powered-by');
-if (process.env.TRUST_PROXY) app.set('trust proxy', /^\d+$/.test(process.env.TRUST_PROXY) ? +process.env.TRUST_PROXY : process.env.TRUST_PROXY);
+// Behind a reverse proxy (Nginx Proxy Manager, Traefik, Caddy, a Cloudflare tunnel) every request
+// arrives from the proxy, so without trusting it all sign-ins shared one rate limit (10 wrong
+// passwords from anyone locked everyone out) and cookies weren't marked Secure. By default Picturd
+// trusts a proxy on this machine or a private network, which is where Docker puts one.
+// TRUST_PROXY overrides it: a hop count (1), addresses or subnets, or "off".
+const TRUST_DEFAULT = 'loopback, linklocal, uniquelocal';
+const trustProxy = (() => {
+  const v = String(process.env.TRUST_PROXY || '').trim();
+  if (!v) return TRUST_DEFAULT;
+  if (/^(off|false|no|none)$/i.test(v)) return false;
+  if (/^(true|yes|on)$/i.test(v)) return true;
+  return /^\d+$/.test(v) ? +v : v;
+})();
+app.set('trust proxy', trustProxy);
+// Settings > Server warns when a proxy's headers arrive from an address Picturd doesn't trust.
+const proxySeen = { untrusted_at: null, untrusted_from: null, trusted_at: null };
+app.use((req, res, next) => {
+  if (req.headers['x-forwarded-for'] || req.headers['x-forwarded-proto']) {
+    const from = req.socket.remoteAddress;
+    if (app.get('trust proxy fn')(from, 0)) proxySeen.trusted_at = Date.now();
+    else { proxySeen.untrusted_at = Date.now(); proxySeen.untrusted_from = from; }
+  }
+  next();
+});
 app.use((req, res, next) => {
   res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "frame-ancestors 'none'", 'Referrer-Policy': 'same-origin' });
   next();
@@ -171,10 +196,39 @@ app.get('/api/server', auth.requireAdmin, (req, res) => {
   res.json({
     version: VERSION, node: process.version, data_dir: DIRS.root, drive_roots: drives.ROOTS, trash_days: TRASH_DAYS,
     max_upload_mb: MAX_UPLOAD_MB, disk, ...totals,
+    proxy: {
+      setting: process.env.TRUST_PROXY || null, default: TRUST_DEFAULT, secure: req.secure,
+      // Proxy headers from an untrusted address in the last day: client IPs and HTTPS aren't seen.
+      untrusted: proxySeen.untrusted_at && Date.now() - proxySeen.untrusted_at < 864e5 ? { at: new Date(proxySeen.untrusted_at).toISOString(), from: proxySeen.untrusted_from } : null,
+      trusted_at: proxySeen.trusted_at && new Date(proxySeen.trusted_at).toISOString(),
+    },
     users: db.prepare('SELECT COUNT(*) AS n FROM users').get().n,
     // Recent writes sit in picturd.db-wal until SQLite folds them in, so count both files.
     db_bytes: ['', '-wal'].reduce((n, ext) => { try { return n + fs.statSync(path.join(DIRS.root, `picturd.db${ext}`)).size; } catch { return n; } }, 0) || null,
   });
+});
+
+// ---------- Database backups and library check (admins) ----------
+app.get('/api/backups', auth.requireAdmin, (req, res) => res.json(backup.status()));
+app.post('/api/backups', auth.requireAdmin, async (req, res) => {
+  try { await backup.run(); res.json(backup.status()); }
+  catch (e) { res.status(e.status || 500).json({ error: `The backup didn't work: ${e.message}` }); }
+});
+// A copy holds every account's password hash (scrypt), so only admins can download one.
+app.get('/api/backups/:name', auth.requireAdmin, (req, res) => {
+  const file = backup.filePath(req.params.name);
+  if (!file) return res.status(404).json({ error: 'Not found' });
+  res.download(file, req.params.name);
+});
+app.get('/api/library-check', auth.requireAdmin, (req, res) => res.json(libcheck.status()));
+app.post('/api/library-check', auth.requireAdmin, async (req, res) => res.json(await libcheck.run(originalPath)));
+// Uploads whose original file is gone go to their owner's trash, where they can still be restored.
+app.post('/api/library-check/trash', auth.requireAdmin, (req, res) => {
+  const get = db.prepare('SELECT * FROM photos WHERE id = ? AND source_id IS NULL AND deleted_at IS NULL');
+  const ids = libcheck.missingIds().filter((id) => { const p = get.get(id); return p && !fs.existsSync(originalPath(p)); });
+  trashIds(ids);
+  libcheck.markTrashed(ids);
+  res.json({ count: ids.length, trash_days: TRASH_DAYS, check: libcheck.status() });
 });
 
 // ---------- Built-in updater (admins) ----------
@@ -970,6 +1024,7 @@ if (require.main === module) {
   const server = app.listen(PORT, () => console.log(`Picturd listening on http://0.0.0.0:${PORT} (data: ${DIRS.root}, drives under: ${drives.ROOTS.join(', ')})`));
   drives.startScheduler();
   updater.start();
+  backup.start();
   setTimeout(() => dupes.runBackfill().catch((e) => console.error('Fingerprinting:', e.message)), 15000).unref();
   setInterval(auth.pruneSessions, 6 * 3600e3).unref();
   setInterval(purgeExpiredTrash, 3600e3).unref();

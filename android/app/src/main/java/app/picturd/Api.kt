@@ -67,6 +67,11 @@ object Api {
         return Login(j.getString("token"), j.getJSONObject("user").getString("username"))
     }
 
+    /** The server's version (from /healthz), or null if it can't be reached. */
+    fun serverVersion(prefs: Prefs): String? = try {
+        call(Request.Builder().url("${prefs.server}/healthz").build()).optString("version").ifEmpty { null }
+    } catch (e: Exception) { null }
+
     private fun authed(prefs: Prefs, path: String) =
         Request.Builder().url(prefs.server + path).header("Authorization", "Bearer ${prefs.token}")
 

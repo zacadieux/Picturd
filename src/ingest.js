@@ -186,6 +186,12 @@ async function readMedia(srcPath, originalName, fileDate) {
   };
 }
 
+/** Make an item's thumbnail and preview again from its original (Check library). */
+async function rebuildDerivatives(srcPath, photo) {
+  if (photo.media_type === 'image' && isHeic(srcPath)) return writeDerivatives(await decodeHeic(srcPath), photo.stored_name, { upright: true });
+  return buildDerivatives(srcPath, { media_type: photo.media_type, duration: photo.duration }, photo.stored_name);
+}
+
 // Duplicate fingerprints for a freshly indexed item. A failure here never blocks indexing.
 async function fingerprints(file, storedName) {
   const [qhash, phash] = await Promise.all([quickHash(file).catch(() => null), lookHash(derivativePath('thumb', storedName)).catch(() => null)]);
@@ -359,4 +365,4 @@ async function ingestToDrive(srcPath, originalName, { source, username, mtime, k
   }
 }
 
-module.exports = { ingestFile, ingestToDrive, DRIVE_UPLOAD_DIR, pickDriveName, moveInto, safeName, readExif, indexDriveFile, isSupported, mediaType, removePhotoFiles, removeDerivatives, derivativePath, IMAGE_EXT, VIDEO_EXT };
+module.exports = { ingestFile, ingestToDrive, DRIVE_UPLOAD_DIR, pickDriveName, moveInto, safeName, readExif, indexDriveFile, isSupported, mediaType, removePhotoFiles, removeDerivatives, derivativePath, rebuildDerivatives, IMAGE_EXT, VIDEO_EXT };

@@ -650,3 +650,19 @@ button.link { background: none; border: 0; padding: 0; color: var(--accent); fon
 .update-notes { white-space: pre-line; font-size: 14px; color: var(--ink); background: var(--panel-2); border-radius: 8px; padding: 10px 12px; margin: 10px 0 0; max-height: 220px; overflow: auto; }
 #serverLink.has-update { position: relative; }
 #serverLink.has-update::after { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); margin-left: auto; }
+
+/* Settings > Server: proxy warning, backups, library check */
+.warn-text { color: #b9770e; }
+:root[data-theme="dark"] .warn-text { color: #e3a948; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .warn-text { color: #e3a948; } }
+.card.proxy-warn { border: 1px solid color-mix(in srgb, #e0a030 55%, var(--line)); background: color-mix(in srgb, #e0a030 9%, var(--panel)); }
+.card.proxy-warn h2 { color: #b9770e; }
+.card.proxy-warn p { margin: 0 0 8px; }
+.backup-list { list-style: none; padding: 0; margin: 10px 0 12px; display: flex; flex-wrap: wrap; gap: 6px 8px; }
+.backup-list li { display: flex; gap: 8px; align-items: baseline; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font-size: 14px; }
+.check-list { margin: 6px 0 10px; padding-left: 20px; }
+.check-list li { margin: 4px 0; }
+.check-list li.ok { color: var(--accent); }
+details.missing { margin: 6px 0 12px; }
+details.missing summary { cursor: pointer; color: var(--accent); }
+details.missing ul { max-height: 240px; overflow: auto; margin: 8px 0 0; padding-left: 20px; font-size: 14px; }

@@ -36,4 +36,7 @@ class BackupDb(context: Context) : SQLiteOpenHelper(context, "backup.db", null, 
         readableDatabase.rawQuery("SELECT COUNT(*) FROM done WHERE target = ?", arrayOf(target)).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
 
     fun forget() { writableDatabase.delete("done", null, null) }
+
+    /** Forget the items the server refused (like HEIC before Picturd 0.16), so they are tried again. Returns how many. */
+    fun forgetRefused(): Int = writableDatabase.delete("done", "status = ?", arrayOf("unsupported"))
 }

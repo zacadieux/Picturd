@@ -68,7 +68,11 @@ To back up, copy the `data` folder (stop the container first, or use `sqlite3 pi
 | `TRASH_DAYS` | `30` | Days deleted items stay in the trash before they're removed for good |
 | `TZ` | `UTC` | Timezone used for file dates when an item has no capture date |
 | `PICTURD_DRIVES_ROOT` | `/drives` | Drives must be mounted inside this folder (comma-separate several roots) |
-| `TRUST_PROXY` | empty | Set to `1` behind a reverse proxy so client IPs and secure cookies work |
+| `TRUST_PROXY` | local network | Which reverse proxies to trust for client IPs and HTTPS. By default a proxy on this machine or a private network (where Docker puts one) is trusted. Set a hop count (`1`), the proxy's address or subnet, or `off`. Settings → Server warns when it's wrong |
+| `PICTURD_BACKUPS` | on | Nightly copy of the database (`off` to turn it off). Settings → Server lists the copies and has **Back up now** |
+| `PICTURD_BACKUP_DIR` | `<data>/backups` | Where database copies go. A folder on another disk is safer |
+| `PICTURD_BACKUP_KEEP` | `7` | How many daily copies to keep |
+| `PICTURD_BACKUP_HOUR` | `3` | Hour of the day (server time) the copy is made |
 | `PICTURD_IMPORT_DIR` | `./import` | Folder mounted read-only at `/import` for bulk import |
 | `PICTURD_UPDATE_URL` | the `server-latest` release's `latest.json` | Where the built-in updater checks for new versions (`off` to turn it off) |
 | `PICTURD_UPDATE_WEBHOOK` | empty | Redeploy webhook that **Update now** calls when the Docker socket isn't mounted |
@@ -87,7 +91,7 @@ It walks the folder recursively and copies each photo and video into that person
 
 ### Exposing it to the internet
 
-Put Picturd behind a reverse proxy with HTTPS (Caddy, Traefik, nginx) and set `TRUST_PROXY=1`. Sign-in uses an HTTP-only session cookie (30 days), passwords are hashed with scrypt, sign-in attempts are rate limited, and cross-site write requests are rejected.
+Put Picturd behind a reverse proxy with HTTPS (Caddy, Traefik, nginx) (a proxy on the same machine or a private network is trusted by default; otherwise set `TRUST_PROXY`). Sign-in uses an HTTP-only session cookie (30 days), passwords are hashed with scrypt, sign-in attempts are rate limited, and cross-site write requests are rejected.
 
 ### Upgrading from v0.1
 

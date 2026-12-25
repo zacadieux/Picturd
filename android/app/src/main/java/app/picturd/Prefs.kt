@@ -83,6 +83,11 @@ class Prefs(context: Context) {
         get() = p.getInt("skipped_build", 0)
         set(v) = p.edit().putInt("skipped_build", v).apply()
 
+    /** The server version for which files it refused were last tried again (see BackupWorker). */
+    var refusedRetriedFor: String
+        get() = p.getString("refused_retried_for", "") ?: ""
+        set(v) = p.edit().putString("refused_retried_for", v).apply()
+
     fun signOut() {
         p.edit().remove("token").putBoolean("backup_on", false).apply()
     }

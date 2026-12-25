@@ -181,6 +181,11 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
 
     private suspend fun run(): Result {
         val db = BackupDb(applicationContext)
+        // Files the server refused (HEIC before Picturd 0.16, say) stay skipped until the server is
+        // updated: then try them once more, since the new version may take them.
+        Api.serverVersion(prefs)?.let { v ->
+            if (v != prefs.refusedRetriedFor) { db.forgetRefused(); prefs.refusedRetriedFor = v }
+        }
         val todo = Backup.pending(applicationContext, prefs)
         if (todo.isEmpty()) {
             finish("Up to date")
